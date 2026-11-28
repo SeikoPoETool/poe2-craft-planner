@@ -1124,27 +1124,77 @@ class Sim:
                 return m
         return M(s, lv=self.c.pool.junk_level(s, f, self.r))
 
+    def aug_plan(self, Fs, q):
+        """the Augment after a missed Transmute (new bases each time), per side the Transmute landed on: the grade with
+        the cheapest expected cost per hit, or None (a new base is cheaper than any Augment). The grade is chosen apart
+        from the Transmute's: after a Perfect Transmute a plain Augment (0.001 div) still has a fair chance at the other
+        side, a Perfect one (0.19 div) often costs more than a whole new attempt. Returns (grades, p, pa, Tt, miss, hit)"""
+        pool, f = self.c.pool, FLOOR["transmute"][q]
+        Tt = {x: pool.T(x, f) for x in "PS"}
+        tot = Tt["P"] + Tt["S"]
+        w = self._fw(Fs, f)
+        if tot <= 0:
+            return None
+        miss = {x: 1 - w[x] / Tt[x] if Tt[x] > 0 else 1.0 for x in "PS"}
+        pa = (w["P"] + w["S"]) / tot
+        oth = {"P": "S", "S": "P"}
+        base = self.c.base_price + self.c.price(CUR["transmute"][q]) + \
+            sum(self.c.price(ARTIFICER) + self.c.price(n) for n in self.runes_each)
+        opt = {}  # per side the Transmute missed on: [(grade, Augment price, chance it gives a wanted mod)]
+        for x in "PS":
+            y, opt[x] = oth[x], [(None, 0.0, 0.0)]
+            for g in ("", "Greater", "Perfect"):
+                fa = FLOOR["augment"][g]
+                Ty = pool.T(y, fa)
+                h = self._fw(Fs, fa)[y] / Ty if Ty > 0 else 0.0
+                if h > 0:
+                    opt[x].append((g, self.c.price(CUR["augment"][g]), h))
+        best = None
+        for a in opt["P"]:
+            for b in opt["S"]:
+                ch = {"P": a, "S": b}
+                cost = base + sum(Tt[x] / tot * miss[x] * ch[x][1] for x in "PS")
+                p = pa + sum(Tt[x] / tot * miss[x] * ch[x][2] for x in "PS")
+                if p > 0 and (best is None or cost / p < best[0] - 1e-12):
+                    best = (cost / p, ch, p)
+        if best is None:
+            return None
+        _, ch, p = best
+        return {x: ch[x][0] for x in "PS"}, p, pa, Tt, miss, {x: ch[x][2] for x in "PS"}
+
+    def aug_text(self, Fs, q):
+        """the Augment part of the step line"""
+        r = self.aug_plan(Fs, q)
+        g = r[0] if r else {"P": None, "S": None}
+        if g["P"] is None and g["S"] is None:
+            return "; не попал — новая база, Augment не нужен"
+        if g["P"] == g["S"]:
+            return f" (+ {CUR['augment'][g['P']]}, если не попал)"
+        parts = [f"+ {CUR['augment'][g[x]]}, если выпал {SIDE_RU[x]}" for x in "PS" if g[x] is not None]
+        return " (" + "; ".join(parts) + ")"
+
     def magic_spam(self, step, Fs, q):
         """new white base + Transmute (+ Augment when the other side can still give a wanted mod) until a wanted mod
         is on the magic item; sampled in one go"""
         if self.v.get("keep") in (2, 3):
             return self.magic_keep2(step, Fs, q)
         pool, f = self.c.pool, FLOOR["transmute"][q]
-        Tt = {x: pool.T(x, f) for x in "PS"}
+        r = self.aug_plan(Fs, q)
+        if r is None:
+            return None
+        ga, p, pa, Tt, miss, h = r
         tot = Tt["P"] + Tt["S"]
         w = self._fw(Fs, f)
-        if tot <= 0 or w["P"] + w["S"] <= 0:
-            return None
-        miss = {x: 1 - w[x] / Tt[x] if Tt[x] > 0 else 1.0 for x in "PS"}
-        p_fail = miss["P"] * miss["S"]  # the Transmute lands on one side, the Augment (if any) on the other
-        p, pa = 1 - p_fail, (w["P"] + w["S"]) / tot
         oth = {"P": "S", "S": "P"}
-        aug_fail = sum(Tt[x] / tot * miss[x] * miss[oth[x]] for x in "PS" if w[oth[x]] > 0)
         if self.ia:
             self.pay(step, "Белая база", price=self.c.base_price)
-            self.pay(step, CUR["transmute"][q]); self.pay(step, CUR["augment"][q])
-            self.ask_until(self._goal(Fs), ["новая база", "→", CUR["transmute"][q], "→", CUR["augment"][q],
-                                            f"({self._aug_hint(Fs)})"], None)
+            self.pay(step, CUR["transmute"][q])
+            gs = [g for g in ga.values() if g is not None]
+            if gs:
+                self.pay(step, CUR["augment"][gs[0]])
+            tail = [f"({self._aug_hint(Fs)})"] if gs else []
+            self.ask_until(self._goal(Fs), ["новая база", "→", CUR["transmute"][q]] +
+                           (["→", " / ".join(dict.fromkeys(CUR["augment"][g] for g in gs))] if gs else []) + tail, None)
             return self._magic_got(Fs, f)
         k = self.geom(p)
         if k is None:
@@ -1156,9 +1206,21 @@ class Sim:
         for name in self.runes_each:
             self.pay(step, ARTIFICER, k); self.pay(step, name, k)
         self.pay(step, CUR["transmute"][q], k)
-        aug = (k - 1) * aug_fail / max(p_fail, 1e-12) + (1 if via_aug else 0)
-        if aug:
-            self.pay(step, CUR["augment"][q], aug)
+        # Augments in the k-1 failed attempts (expected count per grade), and the one that hit
+        p_fail = max(1 - p, 1e-12)
+        aug = {}
+        for x in "PS":
+            if ga[x] is not None:
+                aug[ga[x]] = aug.get(ga[x], 0.0) + (k - 1) * Tt[x] / tot * miss[x] * (1 - h[x]) / p_fail
+        y = None
+        if via_aug:
+            # the Transmute missed on side x, the Augment hit on the other side y
+            wy = {oth[x]: Tt[x] / tot * miss[x] * h[x] for x in "PS"}
+            y = "P" if self.r.random() * (wy["P"] + wy["S"]) < wy["P"] else "S"
+            aug[ga[oth[y]]] = aug.get(ga[oth[y]], 0.0) + 1
+        for g, n in aug.items():
+            if n:
+                self.pay(step, CUR["augment"][g], n)
         self.tally(step, True, k)
         if not via_aug:
             side = "P" if self.r.random() * (w["P"] + w["S"]) < w["P"] else "S"
@@ -1170,10 +1232,7 @@ class Sim:
                 if m:
                     it.mods.insert(0, m)
             return it
-        # the Transmute missed on side x, the Augment hit on the other side
-        wy = {y: Tt[oth[y]] / tot * miss[oth[y]] * (w[y] / Tt[y] if Tt[y] > 0 else 0) for y in "PS"}
-        y = "P" if self.r.random() * (wy["P"] + wy["S"]) < wy["P"] else "S"
-        it = It([self._m(self._pick_f(Fs, y, f))], 1)
+        it = It([self._m(self._pick_f(Fs, y, FLOOR["augment"][ga[oth[y]]]))], 1)
         m = self.draw(it, oth[y], f)
         if m:
             it.mods.insert(0, m)
@@ -1845,7 +1904,7 @@ class Sim:
                                if v.get("keep") == 3 else
                                f"{CUR['transmute'][q]} + {CUR['augment'][q]}; оставить, если есть он или сразу два нужных мода"
                                if v.get("keep") == 2 else f"{CUR['transmute'][q]} + {CUR['augment'][q]}"
-                               if v.get("fmode") in ("bone", "four") else f"{CUR['transmute'][q]} (+ {CUR['augment'][q]}, если не попал)"))
+                               if v.get("fmode") in ("bone", "four") else CUR['transmute'][q] + self.aug_text(Fs, q)))
                     it = self.magic_spam(step, Fs, q)
                     if it is None:
                         return None

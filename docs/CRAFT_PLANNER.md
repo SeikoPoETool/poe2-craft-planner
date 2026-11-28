@@ -36,7 +36,7 @@ POST /api/craft (server.run_craft)
 ## Стратегия `v` (ключи)
 | Ключ | Смысл |
 |---|---|
-| `first`, `fget`, `fmode` | какой мод ловить первым на синем и как (`chaos`, Transmute/Augment `""`/Greater/Perfect, `annul:<q>` — одна база + Annul); фрактур: `four` (4 мода), `bone` (3 мода + нераскрытая кость), `none` |
+| `first`, `fget`, `fmode` | какой мод ловить первым на синем и как (`chaos`, Transmute/Augment `""`/Greater/Perfect, `annul:<q>` — одна база + Annul; на новых базах сорт Augment выбирается отдельно от Transmute — `Sim.aug_plan`: для каждой стороны, куда лёг промах Transmute, обычный/Greater/Perfect Augment или вовсе без него, по цене за попадание); фрактур: `four` (4 мода), `bone` (3 мода + нераскрытая кость), `none` |
 | `facc`, `keep` | что принимать на первом шаге; оставлять ли синий с двумя нужными модами |
 | `restart` | новая база вместо чистки, пока нужных модов меньше `k` |
 | `slam`, `greater` | какой Exalted, Omen of Greater Exaltation |
