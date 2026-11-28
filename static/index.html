@@ -291,7 +291,7 @@ details.metrics .mgrid{margin-top:10px}
 .crgrp .gh{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line)}
 .crgrp .gh b{font-weight:650}
 .crgrp table{table-layout:fixed;width:100%}.crgrp td{vertical-align:middle}
-.crgrp td:nth-child(1){width:34px}.crgrp td:nth-child(3){width:130px}.crgrp td:nth-child(4){width:90px}.crgrp td:nth-child(5){width:46px}
+.crgrp td:nth-child(1){width:34px}.crgrp td:nth-child(3){width:130px}.crgrp td:nth-child(4){width:190px}.crgrp td:nth-child(5){width:90px}.crgrp td:nth-child(6){width:46px}
 .crgrp .modcell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 select,.cfgopt select,#crTargets select,.crgrp select{padding-right:28px}
 .crgrp .tiercell{overflow:hidden}.crgrp .tiersel{width:100%;max-width:100%;text-overflow:ellipsis}.crgrp table{margin:0}.crgrp .gadd{display:flex;gap:8px;padding:8px 10px}
@@ -1593,6 +1593,8 @@ function crAddMod(c, g){
     : {kind: c.kind, side: c.side, group: c.group, minLevel: c.level, text: c.text, name: c.name, magic: !!c.magic};
   CR.targets.push(Object.assign({on: true, opt: g || false}, t)); renderCrTargets(); return true;
 }
+const CR_ROLES = [['', 'авто'], ['frac', 'фрактур'], ['chaos', 'Chaos-спам'], ['slam', 'Exalted'], ['bone', 'кость'],
+  ['cata', 'каталисты + омен'], ['ess', 'эссенция']];
 function renderCrTargets(){
   CR.groups = CR.groups || {};
   CR.targets.forEach(t => { const g = crGrp(t); if (g && !CR.groups[g]) CR.groups[g] = {type: 'count', min: 1}; });
@@ -1606,8 +1608,11 @@ function renderCrTargets(){
     const tier = t.kind === 'pseudo' ? `<input type="number" data-pmin="${i}" value="${t.min != null ? t.min : ''}" title="не меньше" placeholder="мин." style="width:100%">`
       : tiers.length ? `<select data-tier="${i}" class="tiersel" title="Тир: выбранный или лучше">${tiers.map((x, n) => `<option value="${x.level}" ${x.level === t.minLevel ? 'selected' : ''}>${n ? '≥' : ''}T${n + 1}</option>`).join('')}</select>`
       : '';
+    // how the player wants a required mod made (empty: the planner decides)
+    const role = !crGrp(t) && (t.kind === 'natural' || (t.kind === 'essence' && tiers.length)) && !t.desOnly && !t.lord
+      ? `<select data-role="${i}" class="tiersel" title="Как получать этот мод">${CR_ROLES.map(([v, l]) => `<option value="${v}" ${(t.role || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : '';
     return `<tr class="${t.on ? '' : 'off'}"><td><input type="checkbox" data-on="${i}" ${t.on ? 'checked' : ''} aria-label="Учитывать"></td>
-      <td class="modcell" title="${escA(txt)}"><span class="mod">${esc(txt)}</span></td><td class="tiercell">${tier}</td><td class="${t.side ? 'side-' + t.side : 'muted'}" style="white-space:nowrap">${t.side ? SIDE_RU[t.side] : 'pseudo'}</td>
+      <td class="modcell" title="${escA(txt)}"><span class="mod">${esc(txt)}</span></td><td class="tiercell">${tier}</td><td class="tiercell">${role}</td><td class="${t.side ? 'side-' + t.side : 'muted'}" style="white-space:nowrap">${t.side ? SIDE_RU[t.side] : 'pseudo'}</td>
       <td><button class="ghost" data-del="${i}" style="min-height:0;padding:2px 8px" aria-label="Убрать">✕</button></td></tr>`;
   };
   $('#crGroups').innerHTML = ids.map(g => {
@@ -1629,6 +1634,8 @@ function renderCrTargets(){
     const k = f.tiers.findIndex(x => x.level === t.minLevel); t.text = f.tiers[k].text + (k > 0 ? ' или выше' : ''); renderCrTargets();
   });
   box.querySelectorAll('[data-del]').forEach(el => el.onclick = () => { CR.targets.splice(+el.dataset.del, 1); renderCrTargets(); });
+  box.querySelectorAll('[data-role]').forEach(el => el.onchange = () => {
+    const t = CR.targets[+el.dataset.role]; if (el.value) t.role = el.value; else delete t.role; });
   box.querySelectorAll('[data-pmin]').forEach(el => el.onchange = () => { CR.targets[+el.dataset.pmin].min = +el.value || 0; });
   box.querySelectorAll('[data-gmin]').forEach(el => el.onchange = () => { CR.groups[+el.dataset.gmin].min = +el.value || 0; renderCrTargets(); });
   box.querySelectorAll('[data-gdel]').forEach(el => el.onclick = () => {
@@ -1937,7 +1944,7 @@ $('#crRun').onclick = async () => {
   const raw = $('#crRaw').value.trim();
   if (raw && raw !== CR.lastRaw && !(await crDoParse())) return;  // a newly pasted item: parse it first
   if (!CR.data) { toast('Вставьте предмет или выберите базу'); return; }
-  const targets = CR.targets.filter(t => t.on && (!crGrp(t) || crGroupNeed(crGrp(t)))).map(({kind, side, group, minLevel, text, name, lord, magic, desOnly, opt, id, min}) => ({kind, side, group, minLevel, text, name, lord, magic, desOnly: !!desOnly, opt: crGrp({opt}) || false, id, min}));
+  const targets = CR.targets.filter(t => t.on && (!crGrp(t) || crGroupNeed(crGrp(t)))).map(({kind, side, group, minLevel, text, name, lord, magic, desOnly, opt, id, min, role}) => ({kind, side, group, minLevel, text, name, lord, magic, desOnly: !!desOnly, opt: crGrp({opt}) || false, id, min, role: crGrp({opt}) ? '' : role || ''}));
   const body = {raw: $('#crRaw').value, base: CR.data.base, ilvl: +$('#crIlvl').value || CR.data.ilvl, mode: $('#crMode').value, targets,
     poolNeed: crNeed(), groupMeta: crMeta(),
     basePrice: +$('#crBasePrice').value || 0, league: $('#league').value || 'Standard', fill: false,
@@ -1967,7 +1974,7 @@ $('#crLink').onclick = async () => {
   const mode = $('#crMode').value;
   const state = {base: CR.data.base, ilvl: +$('#crIlvl').value || CR.data.ilvl, mode,
     raw: mode === 'current' ? $('#crRaw').value : '',
-    targets: CR.targets.map(({kind, side, group, minLevel, text, name, lord, magic, desOnly, opt, on, id, min}) => ({kind, side, group, minLevel, text, name, lord, magic, desOnly: !!desOnly, opt: crGrp({opt}) || false, on: on !== false, id, min})),
+    targets: CR.targets.map(({kind, side, group, minLevel, text, name, lord, magic, desOnly, opt, on, id, min, role}) => ({kind, side, group, minLevel, text, name, lord, magic, desOnly: !!desOnly, opt: crGrp({opt}) || false, on: on !== false, id, min, ...(role ? {role} : {})})),
     poolNeed: crNeed(), groups: CR.groups || {},
     basePrice: +$('#crBasePrice').value || 0,
     start: mode === 'current' ? CR.start : null};

@@ -48,6 +48,8 @@ OMEN = {
     "annul": {"P": "Omen of Sinistral Annulment", "S": "Omen of Dextral Annulment"},
     "cryst": {"P": "Omen of Sinistral Crystallisation", "S": "Omen of Dextral Crystallisation"},
     "necro": {"P": "Omen of Sinistral Necromancy", "S": "Omen of Dextral Necromancy"},
+    # the next Chaos Orb removes only a prefix / suffix (the mod it adds is random)
+    "erase": {"P": "Omen of Sinistral Erasure", "S": "Omen of Dextral Erasure"},
 }
 GREATER, ECHOES, LIGHT = "Omen of Greater Exaltation", "Omen of Abyssal Echoes", "Omen of Light"
 LORD_OMEN = {"kurgal": "Omen of the Blackblooded", "ulaman": "Omen of the Sovereign", "amanamu": "Omen of the Liege"}
@@ -75,6 +77,9 @@ CATALYSING = "Omen of Catalysing Exaltation"
 CATALYSING_Q = 20
 CATALYSING_QMAX = 40
 BREACH_ESS = "Essence of the Breach"
+# roles a player can give a wanted mod in the craft goal (empty = the planner decides)
+ROLES = {"frac": "фрактур", "chaos": "Chaos-спам", "slam": "Exalted", "bone": "кость", "cata": "каталисты + омен",
+         "ess": "эссенция"}
 SIDE_RU = {"P": "префикс", "S": "суффикс"}
 
 

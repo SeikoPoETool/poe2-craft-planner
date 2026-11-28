@@ -635,11 +635,11 @@ class Ctx:
         t = self.targets[m.t]
         return t["text"] if m.g is None or m.g == t["group"] else self.alias_text.get((m.s, m.g), t["text"])
 
-    def cata_for(self, t, q=""):
+    def cata_for(self, t, q="", force=False):
         """the catalyst whose Omen of Catalysing Exaltation raises the chance of t on its side most, if it pays:
-        (catalyst, its pool) or None"""
+        (catalyst, its pool) or None. force (the player gave the mod this role): the cheapest one even if it does not pay"""
         cache = self.__dict__.setdefault("_cata", {})
-        k = (t["i"], q)
+        k = (t["i"], q, force)
         if k not in cache:
             f, s = FLOOR["exalt"][q], t["side"]
             base = self.pool.W(t["group"], s, f, t["minLevel"]) / max(self.pool.T(s, f), 1e-9)
@@ -657,7 +657,7 @@ class Ctx:
                 if pc > base * 1.2 and (best is None or cost < best[0]):
                     best = (cost, cat, p, Q)
             plain = (self.price(CUR["exalt"][q]) + self.price(ANNUL)) / base if base > 0 else math.inf
-            cache[k] = best[1:] if best and best[0] < plain else None
+            cache[k] = best[1:] if best and (force or best[0] < plain) and math.isfinite(best[0]) else None
             self.__dict__.setdefault("_cata_cost", {})[k] = best[0] if cache[k] else math.inf
         return cache[k]
 
@@ -1519,16 +1519,70 @@ class Sim:
         self.remove(it)
         self.add(it, FLOOR["chaos"][q], None, "Что добавил этот Chaos Orb взамен?")
 
+    @staticmethod
+    def allowed(t, how):
+        """may target t be made this way (chaos, slam, cata, bone, ess)? The player's role for it, if any, says"""
+        r = t.get("role") or ""
+        return r in ("", "frac") or r == how
+
+    def _chaos_q(self):
+        """the Chaos grade for a cleanup that adds a mod back: the slam grade if it can be used on this item"""
+        for q in (self.v.get("slam", ""), "Greater", ""):
+            if q in CUR["chaos"] and math.isfinite(self.c.price(CUR["chaos"][q])):
+                return q
+        return ""
+
     def fix(self, it, s):
         rem = [m for m in it.mods if not m.fr]
         mode = self.v["fix"]
-        if mode == "plain" and any(m.t >= 0 for m in rem):
+        # strategy "smart": as "value", plus Chaos + Omen of Whittling / Erasure omen where a wanted mod of value is at
+        # risk (a separate strategy: those Chaos Orbs add mods back, crafts get longer, and it rarely pays)
+        smart = mode == "smart"
+        if smart or (mode == "plain" and any(m.t >= 0 for m in rem)):
             mode = "value"  # a wanted mod could go: weigh the side omen against that risk (a dear Spirit is worth one)
+        wq = ""
         if mode == "value":
-            # cost per removal that frees side s: (orb + omen + expected loss of a wanted mod) / chance to hit junk on s
+            # cost per wanted mod added on side s: ((orbs + omen + expected loss of a wanted mod) / chance to hit junk on s
+            # + the Exalted that adds a mod back) / chance that added mod is a missing one. Chaos + Omen of Whittling takes
+            # the lowest-level mod (a wanted mod of a high tier is safe from it); Chaos + Erasure omen takes a mod of side s
+            # only; both add the new mod in the same step (with the other side full it lands on s: no Exalted follows).
+            # Every Chaos grade: a Perfect one adds better mods, a plain one costs a fraction
+            other = "S" if s == "P" else "P"
+            full_other = self.room(it, other) <= 0
+            vq = self.v.get("slam", "")
+            # (plain Annul against the side omen: the Exalted after it and its chance are the same for both, so only the
+            # "smart" strategy, which compares them with Chaos Orbs, needs them — they cost time in every cleanup)
+            smart = smart and any(self.precious(m) for m in rem)
+            slam = self.c.price(CUR["exalt"][vq]) + (0 if full_other else self.c.price(OMEN["exalt"][s])) if smart else 0
+            Fs = [t for t in self.missing(it) if t["side"] == s and t["src"] == "natural" and self.c.pool.g[s].get(t["group"])] \
+                if smart else []
+
+            phc = {}
+
+            def ph(fl):
+                if not Fs:
+                    return 1.0
+                if fl not in phc:
+                    T = self.c.pool.T(s, fl)
+                    phc[fl] = max(self._fw(Fs, fl, it)[s] / T if T > 0 else 0, 1e-6)
+                return phc[fl]
+            side_s = [m for m in rem if m.s == s]
+            lo = min((m.lv for m in rem), default=0)
+            opts = [("plain", "", rem, self.c.price(ANNUL), slam, ph(FLOOR["exalt"][vq])),
+                    ("omen", "", side_s, self.c.price(ANNUL) + self.c.price(OMEN["annul"][s]), slam, ph(FLOOR["exalt"][vq]))]
+            # only with a wanted mod of value at risk (else Annul is as safe and the Chaos only makes the craft longer);
+            # to free a slot for a crafted mod or a bone, a Chaos that refills it is no use
+            if smart and (Fs or not full_other):
+                for cq in ("", "Greater", "Perfect"):
+                    cp = self.c.price(CUR["chaos"][cq])
+                    if not math.isfinite(cp):
+                        continue
+                    hit = ph(FLOOR["chaos"][cq]) if full_other else ph(FLOOR["exalt"][vq])
+                    aft = 0 if full_other else slam
+                    opts.append(("whittle", cq, [m for m in rem if m.lv == lo], cp + self.c.price(WHITTLING), aft, hit))
+                    opts.append(("erase", cq, side_s, cp + self.c.price(OMEN["erase"][s]), aft, hit))
             best = None
-            for name, R, cost in (("plain", rem, self.c.price(ANNUL)),
-                                  ("omen", [m for m in rem if m.s == s], self.c.price(ANNUL) + self.c.price(OMEN["annul"][s]))):
+            for name, q_, R, cost, after, hit in opts:
                 if not R:
                     continue
                 good = sum(1 for m in R if m.s == s and m.t < 0 and not m.un) / len(R)
@@ -1536,22 +1590,27 @@ class Sim:
                     good = sum(1 for m in R if m.s == s) / len(R)  # no junk there at all: any mod of that side frees it
                 loss = (sum(self.c.tval(self.c.targets[m.t]) for m in R if m.t >= 0) +
                         sum(self.c.price(f"{self.v['bone']} {bone_kind(self.c.cls)}") for m in R if m.un)) / len(R)
-                e = (cost + loss) / good if good else math.inf
+                e = ((cost + loss) / good + after) / hit if good else math.inf
                 if best is None or e < best[0]:
-                    best = (e, name)
-            mode = best[1] if best and math.isfinite(best[0]) else "plain"
+                    best = (e, name, q_)
+            mode, wq = (best[1], best[2]) if best and math.isfinite(best[0]) else ("plain", "")
         if all(m.t < 0 and not m.un for m in rem):
             step = "Убрать мусор: Orb of Annulment (на предмете только мусор и фрактур)"
             self.pay(step, ANNUL)
             self.remove(it)
         elif mode == "whittle":
-            step = "Убрать мусор: Chaos Orb + Omen of Whittling (уходит мод с наименьшим уровнем)"
-            self.pay(step, CUR["chaos"][""]); self.pay(step, WHITTLING)
+            step = f"Убрать мусор: {CUR['chaos'][wq]} + Omen of Whittling (уходит мод с наименьшим уровнем)"
+            self.pay(step, CUR["chaos"][wq]); self.pay(step, WHITTLING)
             rem = [m for m in it.mods if not m.fr]
             if rem:
                 lo = min(m.lv for m in rem)
                 it.mods.remove(self.pick_mod("Какой мод снялся?", it, rem) if self.ia else self.r.choice([m for m in rem if m.lv == lo]))
-            self.add(it, 0, None, "Что добавил этот Chaos Orb взамен?")
+            self.add(it, FLOOR["chaos"][wq], None, "Что добавил этот Chaos Orb взамен?")
+        elif mode == "erase":
+            step = f"Заменить мусорный {SIDE_RU[s]}: {CUR['chaos'][wq]} + {OMEN['erase'][s]} (снимает только {SIDE_RU[s]})"
+            self.pay(step, CUR["chaos"][wq]); self.pay(step, OMEN["erase"][s])
+            self.remove(it, s)
+            self.add(it, FLOOR["chaos"][wq], None, "Что добавил этот Chaos Orb взамен?")
         elif mode == "omen":
             step = f"Убрать мусор: Orb of Annulment + {OMEN['annul'][s]} (снимает только {SIDE_RU[s]})"
             self.pay(step, ANNUL); self.pay(step, OMEN["annul"][s])
@@ -2183,7 +2242,7 @@ class Sim:
                     self.crafted(it) + sum(1 for x in miss if x["src"] in ("essence", "alloy") and not x.get("magic")) < c.max_c:
                 best = None
                 for t in nat:
-                    if t["src"] != "natural":
+                    if t["src"] != "natural" or not self.allowed(t, "ess"):
                         continue
                     for e in t.get("ess_all") or []:
                         if e.get("magic"):
@@ -2193,10 +2252,16 @@ class Sim:
                             best = (cost, t, e)
                 if best and self._to_essence(best[1], best[2]):
                     continue
+            rc = [x for x in nat if x.get("role") == "chaos" and x["src"] == "natural" and c.pool.g[x["side"]].get(x["group"])]
+            if rc and not any(self.precious(m) for m in it.mods) and any(not m.fr for m in it.mods):
+                # the player's role: Chaos spam for this mod while nothing of value can be lost to it
+                cq = v["cslam"] if "cslam" in v else self._chaos_q()
+                if self.chaos_until(f"{CUR['chaos'][cq]} до «{self._goal(rc)}»", it, rc, cq, lose_cr=True):
+                    continue
             if nat and "cslam" in v and not any(self.precious(m) for m in it.mods) and any(not m.fr for m in it.mods):
                 # strategy "cslam": while only fractured wanted mods are on the item, a Chaos Orb cannot take anything of
                 # value, and it removes junk and adds a mod in one go: Chaos until any missing mod comes
-                Fs = [x for x in nat if x["src"] == "natural" and c.pool.g[x["side"]].get(x["group"])]
+                Fs = [x for x in nat if x["src"] == "natural" and c.pool.g[x["side"]].get(x["group"]) and self.allowed(x, "chaos")]
                 cq = v["cslam"]
                 # "ctrim": first plain Annuls down to one junk mod (safe: only junk and the fracture are on it; the quality
                 # stays when the Breach mod goes). The Chaos then always replaces that one, and once it hits, the next
@@ -2214,7 +2279,7 @@ class Sim:
                 # strategy "crepair": a natural mod is missing and the only wanted mods on the item are fractured or
                 # crafted (cheap to craft again): Chaos spam for it instead of Exalted + Annul cycles, the crafted mod
                 # goes back on afterwards
-                Fs = [x for x in nat if x["src"] == "natural" and c.pool.g[x["side"]].get(x["group"])]
+                Fs = [x for x in nat if x["src"] == "natural" and c.pool.g[x["side"]].get(x["group"]) and self.allowed(x, "chaos")]
                 crs = any(m.cr and m.t >= 0 for m in it.mods)
                 if Fs and self.chaos_until(f"{CUR['chaos']['']} до «{self._goal(Fs)}»" +
                                            (" (крафт-мод может слететь — поставить заново)" if crs else ""),
@@ -2238,7 +2303,8 @@ class Sim:
                 def des_ok(x):
                     return bool(c.dpool.g[x["side"]].get(x["group"])) or \
                         any(c.dpool.g[a["side"]].get(a["group"]) for a in c.alias_of.get(x["i"], []))
-                ds = [x for x in nat if x["src"] == "natural" and (self.room(it, x["side"]) > 0 or self.has_mark(it, x["side"])) and des_ok(x)] \
+                ds = [x for x in nat if x["src"] == "natural" and (self.room(it, x["side"]) > 0 or self.has_mark(it, x["side"])) and des_ok(x)
+                      and self.allowed(x, "bone")] \
                     if dj is None and not any(m.un for m in it.mods) else []
                 if ds:
                     t = min(ds, key=lambda x: self._p_slam(x) or 1)
@@ -2252,10 +2318,14 @@ class Sim:
                     self.reveal(step, it, u, ANCIENT_BONE_FLOOR if bq == "Ancient" else 0)
                     continue
             if nat:
-                t = next((t for t in nat if self.room(it, t["side"]) > 0), nat[0])
+                # a mod the player gave to catalysts goes by its own side-omen slam, not by a slam that hits either side
+                t = next((x for x in nat if x.get("role") == "cata" and self.room(it, x["side"]) > 0), None) or \
+                    next((t for t in nat if self.room(it, t["side"]) > 0), nat[0])
                 s = t["side"]
                 if self.room(it, s) > 0:
                     need = {x["side"] for x in nat if self.room(it, x["side"]) > 0}
+                    if t.get("role") == "cata":
+                        need = {s}
                     if len(need) == 2:
                         # wanted mods missing on both sides: a plain Exalted can hit either, no side omen
                         k = len(nat)
@@ -2267,7 +2337,8 @@ class Sim:
                         g = v["greater"] and self.room(it, s) >= 2 and k >= 2
                         om = self.room(it, "S" if s == "P" else "P") > 0
                         what = f"мод из пула ({SIDE_RU[s]})" if t.get("opt") else f"«{t['text']}»"
-                        cata = c.cata_for(t, q) if v.get("cata") and not t.get("opt") else None
+                        cata = c.cata_for(t, q, force=True) if t.get("role") == "cata" else \
+                            c.cata_for(t, q) if v.get("cata") and not t.get("opt") and self.allowed(t, "cata") else None
                         step = f"Добавить {what}: " + (f"{cata[0]} ×{cata[2]} + {CATALYSING} + " if cata else "") + \
                             f"{CUR['exalt'][q]}" + (" + Greater Exaltation" if g else "") + (f" + {OMEN['exalt'][s]}" if om else "")
                         side = s
@@ -2513,7 +2584,8 @@ def _sim_many2(ctx, vs, n, seed, only_first=False, progress=None, label=""):
 
 def _sim_many(ctx, vs, n, seed, only_first=False, progress=None, label=""):
     """each variant split into chunks so that all cores work even for a few variants (same seeds across variants)"""
-    k = max(1, min(_workers() * 2 // max(len(vs), 1), n // 150))
+    # (chunks of 60+ runs: a stage of one variant, 250 runs, used to go to one core while the others waited)
+    k = max(1, min(_workers() * 2 // max(len(vs), 1), n // 60))
     args = [(ctx, v, n // k + (1 if j < n % k else 0), seed + 7919 * j, only_first, True) for v in vs for j in range(k)]
     rs = _pmap(_task, args, (lambda i, n_: progress(f"{label}: {i // k}/{len(vs)}")) if progress else None, every=k)
     return [merge(rs[i:i + k]) if k > 1 else rs[i] for i in range(0, len(rs), k)]
@@ -2580,6 +2652,7 @@ def describe(v, ctx):
         out.append(f"слэм {CUR['exalt'][v['slam']]}" + (" + Greater Exaltation" if v["greater"] else ""))
         out.append({"omen": "чистка Annul + омен на префикс/суффикс", "plain": "чистка обычным Annul",
                     "value": "чистка: Annul без омена или с оменом на префикс/суффикс — что дешевле с учётом риска снять нужный мод",
+                    "smart": "чистка: Annul (с оменом на префикс/суффикс или без), Chaos + Omen of Whittling или Chaos + Erasure-омен — что дешевле с учётом риска снять нужный мод",
                     "whittle": "чистка Chaos + Omen of Whittling"}[v["fix"]])
     if v.get("restart"):
         out.append(f"мусор, пока нужных модов меньше {v['restart']}, — новая база вместо чистки")
@@ -2630,12 +2703,12 @@ def faccs(ctx, fi):
     return tuple(out)
 
 
-def plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=None, ref=math.inf):
+def plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=None, ref=math.inf, keep_tpl=False):
     """coordinate search over strategy parameters; returns best result + alternatives. template: the quick screen's
     best strategy for this split: the early stages use its later part (slams, cleanup) instead of a fixed preset that may
     hardly ever finish on a tight base (then their comparison is noise and needs a slow rerun)"""
     try:
-        return _plan(ctx, budget, fill, progress, do_final, template, ref)
+        return _plan(ctx, budget, fill, progress, do_final, template, ref, keep_tpl)
     finally:
         ctx.cap = CAP
         ctx.cost_cap, ctx.ref_best = math.inf, math.inf  # exact runs and the step-by-step mode: no cut-off
@@ -2704,7 +2777,7 @@ def _bone_grades(ctx, ts):
     return _cost_ok(costs)
 
 
-def _plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=None, ref=math.inf):
+def _plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=None, ref=math.inf, keep_tpl=False):
     n1 = n2 = max(250, int(700 * budget))    # screening runs per variant (250 instead of 350: same picks on the bench)
     ctx.ref_best = ref  # the quick screen's score of this split: the screening cut-off starts from it
     nr, nf = 2000, 20000                        # the best few again, then the chosen one
@@ -2721,6 +2794,7 @@ def _plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=No
         have = {m.t for m in ctx.start.mods} if ctx.start else set()
         nat = [t for t in ctx.targets if t["src"] == "natural" and ctx.pool.g[t["side"]].get(t["group"]) and t["i"] not in have
                and not t.get("opt")]
+        nat = [t for t in nat if t.get("role") == "chaos"] or [t for t in nat if Sim.allowed(t, "frac")]
         if nat:
             def p_slam(t):
                 f = FLOOR["exalt"]["Perfect"]
@@ -2741,6 +2815,8 @@ def _plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=No
         Fs = ctx.anyset if fi == "any" else [ctx.targets[fi]]
         vs = []
         for fget in ("", "Greater", "Perfect", "annul", "annul:Greater", "annul:Perfect", "chaos", "chaos:Greater", "chaos:Perfect"):
+            if fi != "any" and Fs[0].get("role") == "chaos" and not fget.startswith("chaos"):
+                continue  # the player's role: this mod by Chaos Orbs
             fl = FLOOR["chaos"][fget[6:]] if fget.startswith("chaos") else FLOOR["transmute"][fget.partition(":")[2] if fget.startswith("annul") else fget]
             if sum(ctx.pool.W(F["group"], F["side"], fl, F["minLevel"]) for F in Fs) <= 0:
                 continue
@@ -2800,6 +2876,11 @@ def _plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=No
     b1 = res[0]["v"]
     vs = [dict(b1, fix=fix, cw=cw) for fix in ("plain", "omen", "value", "whittle") for cw in cws
           if not (fix == b1["fix"] and cw == b1["cw"])]
+    # "smart": a wanted mod of value at risk in a cleanup — Chaos + Omen of Whittling (takes the lowest-level mod) or +
+    # an Erasure omen (that side only, the new mod in the same step) against Annul with or without a side omen. Here,
+    # with the other cleanups, and not as a stage of its own: one variant alone runs on a single core
+    if any(t["src"] == "natural" for t in ctx.targets) and b1["fix"] != "smart":
+        vs.append(dict(b1, fix="smart"))
     res += sim_many(ctx, vs, n2, 11, False, progress, "Чистка и крафт-моды")
     res.sort(key=score)
     b2 = res[0]["v"]
@@ -2889,6 +2970,11 @@ def _plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=No
             break
     if best not in top:
         top.insert(0, best)
+    if template and keep_tpl:
+        # the screen's strategy itself (the rule of thumb: Chaos to the rarest missing mod) goes to the big sample too
+        x = {k: y for k, y in template.items()}
+        if x not in top:
+            top.append(x)
     # the first-phase choice was made on a small sample, before the later stages tuned the rest (Chaos repair, Annul to
     # one mod...), which can suit a runner-up better: the leader with each runner-up's first phase goes to the big sample
     for fa in first_alts:
@@ -3046,7 +3132,9 @@ class Problem:
         for i, t in enumerate(targets):
             x = {"i": i, "side": t["side"], "group": t["group"], "minLevel": int(t.get("minLevel") or 0),
                  "text": t.get("text") or t["group"], "fixed": None, "name": None, "magic": False, "lord": t.get("lord"), "ess": [],
-                 "opt": bool(t.get("opt")), "grp": gid(t.get("opt"))}
+                 "opt": bool(t.get("opt")), "grp": gid(t.get("opt")),
+                 # how the player wants this mod made (empty: the planner decides): frac, chaos, slam, bone, cata, ess
+                 "role": t.get("role") if t.get("role") in ROLES else ""}
             if x["minLevel"] > ilvl:
                 errs.append(f"«{x['text']}» требует уровень предмета {x['minLevel']}, а у базы {ilvl}")
             if t["kind"] == "alloy":
@@ -3120,6 +3208,22 @@ class Problem:
                 t["fixed"] = "desecrated"
             if t["fixed"] == "desecrated" and not t["des"]:
                 raise ValueError(f"«{t['text']}» не выпадает при десекрейте на этой базе")
+            r = t["role"]
+            if r and t["fixed"] is not None:
+                t["role"] = r = ""  # an essence-only / Alloy / desecration-only mod is made one way anyway
+            if r in ("frac", "chaos", "slam", "cata") and not t["slam"]:
+                raise ValueError(f"«{t['text']}» не выпадает от Exalted/Chaos — роль «{ROLES[r]}» ему не подходит")
+            if r == "bone" and not t["des"]:
+                raise ValueError(f"«{t['text']}» не выпадает при десекрейте — роль «{ROLES[r]}» ему не подходит")
+            if r == "ess" and not t["ess"]:
+                raise ValueError(f"У «{t['text']}» нет эссенции на этой базе — роль «{ROLES[r]}» ему не подходит")
+            if r == "cata" and cd["cls"] not in JEWELLERY:
+                raise ValueError(f"«{t['text']}»: каталисты с Omen of Catalysing Exaltation — только для бижутерии")
+            if r and t["opt"]:
+                raise ValueError(f"«{t['text']}» в группе Count: роль задаётся только обязательным модам")
+        for r in ("frac", "bone"):
+            if sum(1 for t in T if t["role"] == r) > 1:
+                raise ValueError(f"Роль «{ROLES[r]}» можно дать только одному моду")
         self.T = T
         self.start = None
         self.start_frac = False
@@ -3285,22 +3389,30 @@ class Problem:
         """candidate splits: which mod is desecrated, which fractured, which made by an essence"""
         have = getattr(self, "have", set())
         free = [t for t in self.T if t["fixed"] is None and t["i"] not in have and not t["opt"]]
+        role = lambda r: [t["i"] for t in free if t["role"] == r]
         fixed_des = any(t["fixed"] == "desecrated" for t in self.T)
         des_c = [None]
-        if not fixed_des:
-            cand = [t for t in free if t["des"]]
+        if role("bone"):
+            des_c = role("bone")  # the player's choice: no other split for the bone
+        elif not fixed_des:
+            cand = [t for t in free if t["des"] and not t["role"]]
             cand.sort(key=lambda t: (self.p_slam(t) if t["slam"] else 0) / max(self.p_reveal(t), 1e-12))
             des_c += [t["i"] for t in cand[:5]]  # 5: on a six-mod goal the bone may best go to an easy mod (rarity)
         frac_c = [None]
         if not self.start_frac and not (self.start and self.start.rar == 2):
-            # the hardest ones, but a third too: a mod that is easy to slam may be cheap to catch on a magic base
-            # (Perfect Transmute: T1 flat damage) and then is the cheapest lock, with an essence or a bone for the rest
-            cand = sorted([t for t in free if t["slam"]], key=self.p_slam)
-            frac_c += [t["i"] for t in cand[:3]]
+            if role("frac"):
+                frac_c = role("frac")
+            else:
+                # the hardest ones, but a third too: a mod that is easy to slam may be cheap to catch on a magic base
+                # (Perfect Transmute: T1 flat damage) and then is the cheapest lock, with an essence or a bone for the rest
+                cand = sorted([t for t in free if t["slam"] and not t["role"]], key=self.p_slam)
+                frac_c += [t["i"] for t in cand[:3]]
         fixed_cr = sum(1 for t in self.T if t["fixed"] in ("alloy", "essence"))
-        ess_t = [t for t in free if t["ess"]]
+        ess_t = [t for t in free if t["ess"] and t["role"] in ("", "ess")]
         ess_c = [{}]
-        if ess_t and fixed_cr < 2:
+        if role("ess"):
+            ess_c = [{t["i"]: t["ess"][0] for t in free if t["role"] == "ess"}]
+        elif ess_t and fixed_cr < 2:
             ess_c.append({t["i"]: t["ess"][0] for t in sorted(ess_t, key=self.p_slam)[:2 - fixed_cr]})
         out = []
         for d in des_c:
@@ -3332,7 +3444,8 @@ class Problem:
             tg.append({"i": t["i"], "src": src, "side": t["side"], "group": t["group"], "minLevel": minl, "text": t["text"],
                        "name": name, "frac": t["i"] == a["frac"], "magic": magic, "marksman": False,
                        "lord": t["lord"] if src == "desecrated" else None, "opt": t["opt"], "mk": bool(t.get("mk")),
-                       "ess_opts": [e for e in t.get("ess") or [] if e.get("magic")], "ess_all": list(t.get("ess") or [])})
+                       "ess_opts": [e for e in t.get("ess") or [] if e.get("magic")], "ess_all": list(t.get("ess") or []),
+                       "role": t.get("role") or ""})
         runes = dict(self.runes)
         n_cr = sum(1 for t in tg if t["src"] in ("essence", "alloy"))
         if n_cr > 1:
@@ -3404,7 +3517,7 @@ def plan_auto(prob, budget=0.4, fill=False, progress=None):
     bc = {t["i"]: bone_cost(t) for t in c0.targets if t["src"] in ("natural", "desecrated") and not t.get("opt")}
     for t in c0.targets:
         if t["i"] in bc and getattr(c0, "cpools", None):
-            cc = min((c0.cata_for(t, q) and c0._cata_cost[(t["i"], q)]) or math.inf for q in ("", "Greater", "Perfect"))
+            cc = min((c0.cata_for(t, q) and c0._cata_cost[(t["i"], q, False)]) or math.inf for q in ("", "Greater", "Perfect"))
             if cc < bc[t["i"]]:
                 bc[t["i"]] = None
     cheap = {i for i, v in bc.items() if v is None}
@@ -3416,6 +3529,7 @@ def plan_auto(prob, budget=0.4, fill=False, progress=None):
     presets = [dict(base), dict(base, slam="Greater", greater=False, fix="omen", cw="junk"),
                dict(base, slam="", greater=False, fix="plain", cw="first")]
     jobs, owner = [], []
+    heur = set()  # the player's rule of thumb: fracture the rarest mod, then Chaos Orbs to the rarest of the rest
     ctxs = [p.ctx(a) for p, a in pairs]
     for k, (a, c) in enumerate(zip(asg, ctxs)):
         for pv in presets:
@@ -3425,15 +3539,25 @@ def plan_auto(prob, budget=0.4, fill=False, progress=None):
                 for fget in ["chaos"] + qs + ["annul:" + q for q in qs]:  # new bases each time, or one base + Annul
                     # acceptance rules (facc / keep) are tried later, in the full plan of the finalists
                     jobs.append((c, dict(pv, first=a["frac"], fget=fget, fmode="bone"), 150)); owner.append(k)
+                    if pv is presets[0] and fget != "chaos" and not fget.startswith("annul"):
+                        heur.add(len(jobs))
+                        jobs.append((c, dict(pv, first=a["frac"], fget=fget, fmode="bone", cslam="", chard=True), 150))
+                        owner.append(k)
             else:
                 jobs.append((c, pv, 150)); owner.append(k)
+                if pv is presets[0] and c.start and any(m.fr for m in c.start.mods):
+                    # the fracture is already there: Chaos Orbs to the rarest missing mod first
+                    heur.add(len(jobs))
+                    jobs.append((c, dict(pv, cslam="", chard=True), 150)); owner.append(k)
                 # no fracture: the hardest required mod first on new magic bases, alone or keeping two wanted mods
                 nat_ = [t for t in c.targets if t["src"] == "natural" and not t.get("opt") and c.pool.g[t["side"]].get(t["group"])]
                 # the hardest required mod; when every mod comes from a Count group, the hardest of the picked ones
                 req = [t for t in nat_ if t["i"] not in c.pool_slots] or nat_
+                rcs = [t for t in req if t.get("role") == "chaos"]
+                req = rcs or [t for t in req if Sim.allowed(t, "frac")]
                 if req and pv is presets[0] and not (c.start and c.start.rar == 2):
                     F = min(req, key=lambda t: c.pool.W(t["group"], t["side"], 0, t["minLevel"]) / max(c.pool.T(t["side"], 0), 1e-9))
-                    for keep, rs in ((1, None), (2, None), (3, None), (2, 3), (3, 2), (3, 3)):
+                    for keep, rs in (() if rcs else ((1, None), (2, None), (3, None), (2, 3), (3, 2), (3, 3))):
                         jobs.append((c, dict(pv, first=F["i"], fget="Greater", fmode="none", facc="pool" if keep > 1 else "only",
                                              keep=keep, **({"restart": rs} if rs else {})), 150))
                         owner.append(k)
@@ -3528,12 +3652,25 @@ def plan_auto(prob, budget=0.4, fill=False, progress=None):
         if fam(k) not in fams or (len(full) < 2 and score(best_of[k]) < 1.3 * top_s):
             fams.add(fam(k))
             full.append(k)
+    # the rule of thumb always gets a full plan: the quick screen can rank it low by noise (craft 267d79e5)
+    hj = min((i for i in heur if math.isfinite(score(res[i]))), key=lambda i: score(res[i]), default=None)
+    hres = res[hj] if hj is not None else None
+    # (only while it is within 1.5x of the leader there: further off it never won on the control crafts, only took time)
+    if hj is not None and score(res[hj]) <= 1.5 * top_s and \
+            not any(best_of[k]["v"] == res[hj]["v"] and ctxs[k] is jobs[hj][0] for k in full):
+        if owner[hj] in full:
+            full.append(-1 - hj)  # same split, the rule's strategy as the template
+        else:
+            full.append(owner[hj])
+            best_of[owner[hj]] = res[hj]
     results = []
     glob = math.inf  # the best finalist so far: later ones stop their clearly losing variants against it
     for n, k in enumerate(full):
         lbl = f"Вариант {n + 1}/{len(full)}"
+        r0 = res[-1 - k] if k < 0 else best_of[k]
+        k = owner[-1 - k] if k < 0 else k
         final, alts = plan(ctxs[k], budget, fill, (lambda m, lbl=lbl: progress(f"{lbl}: {m}")) if progress else None,
-                           do_final=False, template=best_of[k]["v"], ref=min(score(best_of[k]), glob))
+                           do_final=False, template=r0["v"], ref=min(score(r0), glob), keep_tpl=r0 is hres)
         glob = min(glob, score(final))
         results.append((final, alts, ctxs[k]))
     if progress:
