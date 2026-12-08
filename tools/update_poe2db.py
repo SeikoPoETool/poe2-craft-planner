@@ -30,6 +30,9 @@ ALLOYS = ["Adaptive Alloy", "Celestial Alloy", "Cyclonic Alloy", "Expansive Allo
 # armour pages are split by attribute type, as craft.weight_page() looks them up
 SPLIT = {"Gloves": "armour", "Helmets": "armour", "Body_Armours": "armour", "Boots": "armour", "Shields": "shield"}
 SHIELD_ATTR = ("str", "str_dex", "str_int")
+# 1.0 splits shields into Tower Shields (str), Targes (str/dex) and Crest Shields (str/int): if poe2db drops the
+# Shields_<attr> pages, their weights come from these (Path of Building may keep one Shield class split by tags)
+SHIELD_SPLIT_1_0 = {"str": "Tower_Shields", "str_dex": "Targes", "str_int": "Crest_Shields"}
 
 
 def fetch(page):
@@ -84,6 +87,10 @@ def build_weights(old):
         if w:
             out[page] = w
         print(f"  {page}: {len(w)} mods")
+    for a, page in SHIELD_SPLIT_1_0.items():
+        if page in out and (f"Shields_{a}" not in out or out[f"Shields_{a}"] is old.get(f"Shields_{a}")):
+            out[f"Shields_{a}"] = out[page]
+            print(f"  Shields_{a}: from {page}")
     return out
 
 

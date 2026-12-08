@@ -5,13 +5,31 @@ On a patch day go through this file first (see docs/PATCH_DAY.md). Mod pools, ti
 they come from Path of Building (engine/pob2), spawn weights and Alloy mods from poe2db (tools/update_poe2db.py).
 """
 
-DEFAULT_LEAGUE = "Forbidden Rites"  # default league (tests/regress.py prices); the UI has its own field
+import datetime as _dt
+import os as _os
+
+# ---------------------------------------------------------------- game version
+# 1.0.0 "Conquerors of Wraeclast" (launch 11.12.2026): the crafting rules below switch at launch by themselves (official
+# patch notes, pathofexile2.com/community/patch-notes). POE_RULES=1.0 / POE_RULES=0.5 forces one set (tests, a moved launch)
+PATCH_1_0 = _dt.datetime(2026, 12, 11, 20, 0, tzinfo=_dt.timezone.utc)
+RULES = _os.environ.get("POE_RULES") or ("1.0" if _dt.datetime.now(_dt.timezone.utc) >= PATCH_1_0 else "0.5")
+V1 = RULES.startswith("1")
+
+# default league (tests/regress.py prices); the UI has its own field, filled from the trade site's league list
+DEFAULT_LEAGUE = "Conquerors of Wraeclast" if V1 else "Forbidden Rites"
 
 # ---------------------------------------------------------------- affix limits and other hard rules
 AFFIX_MAX = {"P": 3, "S": 3}       # a rare item: 3 prefixes + 3 suffixes (Serle's Triumph rune: +1 suffix)
 CRAFTED_MAX = 1                    # crafted mods (essence / Alloy); Astrid's Creativity rune: +1
-FRACTURE_MIN_MODS = 4              # Fracturing Orb needs a rare with at least this many mods...
-FRACTURE_MIN_MODS_BONE = 3         # ...or this many + an unrevealed desecrated mod (it is never the one fractured)
+FRACTURE_MIN_MODS = 4              # Fracturing Orb needs a rare with at least this many mods (1.0: fracturable mods)...
+# ...or (before 1.0) 3 + an unrevealed desecrated mod (it is never the one fractured). 1.0: "Fracturing Orbs can now only
+# be used on a Rare item with at least 4 Fracturable Modifiers", "Desecrated Modifiers now state that they cannot be
+# Fractured" — the bone trick is gone, and a revealed desecrated mod is neither counted nor picked either
+FRACTURE_MIN_MODS_BONE = None if V1 else 3
+DES_FRACTURABLE = not V1           # a revealed desecrated mod can be the one the Fracturing Orb locks
+# 1.0: "Essence of the Breach now applies +20% to Maximum Quality as a Fractured Modifier" — it stays on the item for good
+# (no crafted mod or cleanup replaces it later): the 40% catalyst quality costs a slot of that side
+BREACH_FRACTURED = V1
 ANCIENT_BONE_FLOOR = 40            # Ancient bones reveal only mods of level >= 40 (Preserved: no floor)
 
 # ---------------------------------------------------------------- item classes (Path of Building names)
@@ -21,11 +39,15 @@ PAGE = {"Gloves": "Gloves", "Helmet": "Helmets", "Body Armour": "Body_Armours", 
         "Crossbow": "Crossbows", "Spear": "Spears", "Flail": "Flails", "Talisman": "Talismans", "Dagger": "Daggers",
         "Claw": "Claws", "One Hand Sword": "One_Hand_Swords", "Two Hand Sword": "Two_Hand_Swords",
         "One Hand Axe": "One_Hand_Axes", "Two Hand Axe": "Two_Hand_Axes", "One Hand Mace": "One_Hand_Maces",
-        "Two Hand Mace": "Two_Hand_Maces"}
+        "Two Hand Mace": "Two_Hand_Maces",
+        # 1.0 splits shields into Tower Shields, Crest Shields and Targes (Bucklers stay): used only if Path of Building
+        # names them as classes of their own (page names as poe2db is expected to use; check on patch day)
+        "Tower Shield": "Tower_Shields", "Crest Shield": "Crest_Shields", "Targe": "Targes"}
 ATTR = ("str_dex_int", "str_dex", "str_int", "dex_int", "str", "dex", "int")
 
 JEWELLERY = {"Ring", "Amulet", "Belt"}
-ARMOUR = {"Helmet", "Body Armour", "Gloves", "Boots", "Shield", "Buckler", "Focus"}
+SHIELDS = {"Shield", "Buckler", "Tower Shield", "Crest Shield", "Targe"}
+ARMOUR = {"Helmet", "Body Armour", "Gloves", "Boots", "Focus"} | SHIELDS
 
 # ---------------------------------------------------------------- currency, omens, bones, runes (exact in-game names)
 Q_RU = {"": "обычный", "Greater": "Greater", "Perfect": "Perfect"}
@@ -106,7 +128,9 @@ TRADE_CAT = {"Gloves": "armour.gloves", "Boots": "armour.boots", "Helmet": "armo
              "Bow": "weapon.bow", "Crossbow": "weapon.crossbow", "Spear": "weapon.spear", "Flail": "weapon.flail",
              "Talisman": "weapon.talisman", "Dagger": "weapon.dagger", "Claw": "weapon.claw",
              "One Hand Sword": "weapon.onesword", "Two Hand Sword": "weapon.twosword", "One Hand Axe": "weapon.oneaxe",
-             "Two Hand Axe": "weapon.twoaxe", "One Hand Mace": "weapon.onemace", "Two Hand Mace": "weapon.twomace"}
+             "Two Hand Axe": "weapon.twoaxe", "One Hand Mace": "weapon.onemace", "Two Hand Mace": "weapon.twomace",
+             # 1.0 shield classes (still "Shields" in game): all shields until the trade site has categories of their own
+             "Tower Shield": "armour.shield", "Crest Shield": "armour.shield", "Targe": "armour.shield"}
 
 NINJA_TYPES = ("Currency", "Essences", "Runes", "Abyss", "Ritual", "Verisium", "Breach")  # + bones, omens, alloys, catalysts
 

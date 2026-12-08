@@ -1,4 +1,4 @@
-"""Crafting planner for PoE2 (0.5 Forbidden Rites rules).
+"""Crafting planner for PoE2 (0.5 Forbidden Rites rules; 1.0.0 changes switch by gamedata.V1).
 
 Mod tiers come from Path of Building. Spawn weights are not in the game files; poe2db publishes them per
 item class (engine/mod_weights.json, e.g. 1000 / 500 on hybrid bases / lower for top tiers). Mods without a
@@ -13,13 +13,17 @@ Rules modelled:
 - 1 crafted mod (essence, alloy); Astrid's Creativity: +1; 1 desecrated mod;
 - Perfect / corrupted essences and alloys remove a random mod (Crystallisation omen: only that side;
   with nothing removable on that side nothing is removed) and add their mod;
-- Fracturing Orb: rare with >= 4 mods, locks a random one; an unrevealed desecrated mod is not picked;
+- Fracturing Orb: rare with >= 4 mods, locks a random one; an unrevealed desecrated mod is not picked
+  (1.0: >= 4 fracturable mods, desecrated mods never count nor get picked: no bone trick);
 - desecration: bone adds an unrevealed mod; revealing offers 3 mods of that side (Abyssal Echoes: reroll once).
 """
 import bisect, copy, itertools, json, math, os, random, re
 from concurrent.futures import ProcessPoolExecutor
 
 from gamedata import *  # noqa: F401,F403 — game rules and names (currency, omens, bones, classes, limits)
+
+# ways to reach the Fracturing Orb: 3 mods + an unrevealed bone (1 in 3, gone in 1.0) or 4 mods (1 in 4)
+FRAC_MODES = ("bone", "four") if FRACTURE_MIN_MODS_BONE else ("four",)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 try:
@@ -1435,6 +1439,12 @@ class Sim:
             it.mods.append(m)
         return m
 
+    @staticmethod
+    def fracturable(m):
+        """can the Fracturing Orb lock this mod (and does it count towards its minimum)? Never an unrevealed desecrated
+        mod; since 1.0 no desecrated mod at all"""
+        return not m.un and not m.fr and (DES_FRACTURABLE or not m.de)
+
     def remove(self, it, side=None, only_de=False):
         rem = [m for m in it.mods if not m.fr and (side is None or m.s == side) and (not only_de or m.de)]
         if rem:
@@ -1559,18 +1569,26 @@ class Sim:
         if it.rar != 2:
             return False
         junk = {x: [m for m in it.mods if m.s == x and m.t < 0 and not m.fr and not m.un] for x in "PS"}
-        # the side where a crafted mod (essence / Alloy) is still to come first: it replaces the Breach mod later, so
-        # the Breach mod costs no cleanup of its own; then the side not being slammed
-        craft_sides = [t["side"] for t in self.missing(it) if t["src"] in ("essence", "alloy")]
-        order = list(dict.fromkeys(craft_sides + [x for x in "PS" if x != slam_side] + ([slam_side] if slam_side else [])))
+        if BREACH_FRACTURED:
+            # 1.0: the Breach mod is fractured and stays for good: only on a side that keeps room (free slots + junk)
+            # for every wanted mod of that side still missing; the side not being slammed first
+            miss = [t for t in self.missing(it) if not t.get("opt")]
+            fits = lambda x: self.room(it, x) + len(junk[x]) - 1 >= sum(1 for t in miss if t["side"] == x)
+            order = [x for x in [y for y in "PS" if y != slam_side] + ([slam_side] if slam_side else []) if fits(x)]
+        else:
+            # the side where a crafted mod (essence / Alloy) is still to come first: it replaces the Breach mod later, so
+            # the Breach mod costs no cleanup of its own; then the side not being slammed
+            craft_sides = [t["side"] for t in self.missing(it) if t["src"] in ("essence", "alloy")]
+            order = list(dict.fromkeys(craft_sides + [x for x in "PS" if x != slam_side] + ([slam_side] if slam_side else [])))
         r = next((x for x in order if junk[x]), None)
         if r is None:
             return False
-        step = f"Качество до {CATALYSING_QMAX}%: {BREACH_ESS} + {OMEN['cryst'][r]} на мусорный {SIDE_RU[r]} (+20% к максимуму качества)"
+        step = (f"Качество до {CATALYSING_QMAX}%: {BREACH_ESS} + {OMEN['cryst'][r]} на мусорный {SIDE_RU[r]} (+20% к максимуму качества"
+                + (", мод фрактурный — останется на предмете)" if BREACH_FRACTURED else ")"))
         self.pay(step, BREACH_ESS)
         self.pay(step, OMEN["cryst"][r])
         m = self.pick_mod(f"Какой {SIDE_RU[r]} заменила {BREACH_ESS}?", it, junk[r]) if self.ia else junk[r][0]
-        it.mods[it.mods.index(m)] = M(r, "__breach__", -1)
+        it.mods[it.mods.index(m)] = M(r, "__breach__", -1, fr=1 if BREACH_FRACTURED else 0)
         return True
 
     def chaos(self, step, it, q=""):
@@ -1920,14 +1938,16 @@ class Sim:
                 return it
             need = FRACTURE_MIN_MODS_BONE if v["fmode"] == "bone" else FRACTURE_MIN_MODS
             step = f"Добить до {need} модов: Exalted Orb (для Fracturing Orb)"
-            while sum(1 for m in it.mods if not m.un) < need and self.ops < self.cap:
+            while sum(1 for m in it.mods if self.fracturable(m)) < need and self.ops < self.cap:
+                if self.room(it, "P") + self.room(it, "S") <= 0:
+                    return None  # 1.0: a desecrated mod takes a slot but does not count — no room for 4 fracturable
                 self.exalt(step, it, "")
             if v["fmode"] == "bone" and not any(m.de for m in it.mods):
                 dt = next((t for t in c.targets if t["src"] == "desecrated"), None)
                 q = "Gnawed" if c.ilvl <= 64 else "Preserved"
                 self.bone(f"Кость под фрактур ({q} {bone_kind(c.cls)}, мод не раскрывать)", it, q, dt["side"] if dt else None)
             self.pay("Fracturing Orb", FRACTURE)
-            elig = [m for m in it.mods if not m.un]
+            elig = [m for m in it.mods if self.fracturable(m)]
             # another wanted mod at least as hard to get as the planned one (e.g. Cold instead of Fire resistance) is as good
             # a lock: the planned one is then slammed like the rest. An easier one is not: slamming the hard mod without
             # the lock costs more than a new base. "any": every wanted mod counts
@@ -2001,6 +2021,14 @@ class Sim:
         js = [m for m in it.mods if m.s == "S" and m.t < 0 and not m.fr and not m.un]
         wanted_p = any(m.t >= 0 and m.s == "P" and not m.fr for m in it.mods)
         risky = False
+        if BREACH_FRACTURED:
+            # 1.0: the Breach prefix is fractured and stays: only where every wanted prefix still missing keeps a slot
+            # (free or junk) after it
+            miss_p = sum(1 for t in self.missing(it) if t["side"] == "P" and not t.get("opt"))
+            if jp and self.room(it, "P") + len(jp) - 1 < miss_p:
+                jp = []
+            if self.room(it, "P") - 1 + len(jp) < miss_p:
+                js = []
         if jp and not wanted_p:
             r, rem = "P", jp
         elif self.room(it, "P") > 0 and js and not any(m.t >= 0 and m.s == "S" and not m.fr for m in it.mods):
@@ -2015,7 +2043,8 @@ class Sim:
         need_om = any(m.s == other and not m.fr for m in it.mods)
         step = (f"Качество до {q}% (как у цели), 1/2: Essence of the Breach" + (f" + {OMEN['cryst'][r]}" if need_om else "") +
                 f" на {'случайный' if risky else 'мусорный'} {SIDE_RU[r]}" + (" (может снять нужный: безопасного места нет, позже его не "
-                "будет совсем)" if risky else "") + " — +20% к максимуму качества; Breach-мод дальше уходит как обычный мусор")
+                "будет совсем)" if risky else "") + " — +20% к максимуму качества; " +
+                ("Breach-мод фрактурный — останется на предмете" if BREACH_FRACTURED else "Breach-мод дальше уходит как обычный мусор"))
         cat = getattr(c, "catalyst", None) or "Sibilant Catalyst"
         step2 = f"Качество до {q}%, 2/2: {cat} ×{q} (по +1% за штуку — допущение) — усиливает моды этого типа"
         self.pay(step, "Essence of the Breach")
@@ -2023,7 +2052,7 @@ class Sim:
             self.pay(step, OMEN["cryst"][r])
         it.mods.remove(self.pick_mod(f"Какой {SIDE_RU[r]} заменила Essence of the Breach?", it, rem) if self.ia else
                        (self.r.choice(rem) if risky else rem[0]))
-        it.mods.append(M("P", lv=1))
+        it.mods.append(M("P", "__breach__" if BREACH_FRACTURED else None, lv=1, fr=1 if BREACH_FRACTURED else 0))
         self.pay(step2, cat, q)
 
     def fix_or_restart(self, it, s):
@@ -2266,7 +2295,7 @@ class Sim:
                 step = f"Крафт-мод «{t['text']}»: {t['name']}" + (f" + {OMEN['cryst'][r]}" if need_om else "") + \
                     {"safe": f" (заменит мусорный {SIDE_RU[r]})",
                      "mixed": f" (заменит случайный {SIDE_RU[r]}: может снять нужный)"}[kind]
-                if kind == "safe" and r == "P" and need_om and c.cls in JEWELLERY and len(miss) == 1 \
+                if kind == "safe" and r == "P" and need_om and c.cls in JEWELLERY and len(miss) == 1 and not BREACH_FRACTURED \
                         and not getattr(self, "qopt", False) and getattr(c, "quality", 0) <= 20:
                     # optional, adds value: the last crafted prefix replaces junk anyway, so first put Essence of the Breach
                     # (+20% maximum quality) there, raise quality to 40% with catalysts, then this step replaces it
@@ -2879,7 +2908,7 @@ def _plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=No
             fl = FLOOR["chaos"][fget[6:]] if fget.startswith("chaos") else FLOOR["transmute"][fget.partition(":")[2] if fget.startswith("annul") else fget]
             if sum(ctx.pool.W(F["group"], F["side"], fl, F["minLevel"]) for F in Fs) <= 0:
                 continue
-            for fmode in (("bone", "four", "none") if fi == "any" else ("bone", "four") if Fs[0]["frac"] else ("none",)):
+            for fmode in ((FRAC_MODES + ("none",)) if fi == "any" else FRAC_MODES if Fs[0]["frac"] else ("none",)):
                 for facc in faccs(ctx, fi):
                     # keep a magic item with two wanted mods (new bases only, not on the Annul / Chaos routes)
                     for keep in ((1, 2, 3) if fi != "any" and fget in ("", "Greater", "Perfect") else (1,)):
@@ -3320,7 +3349,7 @@ class Problem:
             n = sum(1 for m in self.start.mods if m.s == x)
             if n > cap + (1 if x == "S" and rar == 2 and "serle" in self.runes_have else 0):
                 raise ValueError(f"На {['обычном', 'магическом', 'редком'][rar]} предмете не может быть {n} {SIDE_RU[x]}ов")
-        if sum(1 for m in self.start.mods if m.fr) > 1:
+        if not V1 and sum(1 for m in self.start.mods if m.fr) > 1:  # 1.0: Breach essence and the league reforge add more
             raise ValueError("Фрактур-мод на предмете может быть только один")
         if sum(1 for m in self.start.mods if m.de) > 1:
             raise ValueError("Десекрейт-мод на предмете может быть только один")
@@ -3597,10 +3626,10 @@ def plan_auto(prob, budget=0.4, fill=False, progress=None):
                 qs = [q for q in ("Perfect", "Greater", "") if c.pool.W(F["group"], F["side"], FLOOR["transmute"][q], F["minLevel"]) > 0][:1]
                 for fget in ["chaos"] + qs + ["annul:" + q for q in qs]:  # new bases each time, or one base + Annul
                     # acceptance rules (facc / keep) are tried later, in the full plan of the finalists
-                    jobs.append((c, dict(pv, first=a["frac"], fget=fget, fmode="bone"), 150)); owner.append(k)
+                    jobs.append((c, dict(pv, first=a["frac"], fget=fget, fmode=FRAC_MODES[0]), 150)); owner.append(k)
                     if pv is presets[0] and fget != "chaos" and not fget.startswith("annul"):
                         heur.add(len(jobs))
-                        jobs.append((c, dict(pv, first=a["frac"], fget=fget, fmode="bone", cslam="", chard=True), 150))
+                        jobs.append((c, dict(pv, first=a["frac"], fget=fget, fmode=FRAC_MODES[0], cslam="", chard=True), 150))
                         owner.append(k)
             else:
                 jobs.append((c, pv, 150)); owner.append(k)

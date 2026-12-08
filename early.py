@@ -24,7 +24,7 @@ POB_MIN = 0.3   # with the build: a mod family is useful from this gain (% of th
 # the slot a base goes to (the first of a pair)
 SLOT = {"Helmet": "Helmet", "Gloves": "Gloves", "Boots": "Boots", "Body Armour": "Body Armour", "Belt": "Belt",
         "Amulet": "Amulet", "Ring": "Ring 1", "Shield": "Weapon 2", "Buckler": "Weapon 2", "Focus": "Weapon 2",
-        "Quiver": "Weapon 2"}
+        "Quiver": "Weapon 2", "Tower Shield": "Weapon 2", "Crest Shield": "Weapon 2", "Targe": "Weapon 2"}  # 1.0 shields
 
 
 def slot_of(cls):

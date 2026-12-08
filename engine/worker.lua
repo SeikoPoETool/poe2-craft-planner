@@ -156,7 +156,7 @@ local function info()
     skills[#skills + 1] = { index = i, label = g.displayLabel or g.label or table.concat(names, " + "), enabled = g.enabled ~= false, slot = g.slot, actives = names }
   end
   local slots = {}
-  for _, slotName in ipairs({ "Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Ring 3", "Belt", "Flask 1", "Flask 2", "Charm 1", "Charm 2", "Charm 3" }) do
+  for _, slotName in ipairs({ "Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Ring 3", "Belt", "Flask 1", "Flask 2", "Charm 1", "Charm 2", "Charm 3", "Charm 4", "Charm 5", "Charm 6" }) do  -- 1.0: up to 6 charm slots (absent slots are skipped)
     local slot = build.itemsTab.slots[slotName]
     if slot then
       local item = build.itemsTab.items[slot.selItemId]

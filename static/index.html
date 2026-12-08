@@ -1746,7 +1746,7 @@ const erKey = f => f.side + ':' + f.group;
 const erFams = () => ((CR.data && CR.data.catalog) || []).filter(f => f.kind === 'natural' && !f.desOnly && !f.marksman);
 const erName = f => f.text.replace(/\(-?[\d.]+-[\d.]+\)|\d+(\.\d+)?/g, '#');
 const ER_SKIP = /EnemyDeath|LightRadius|AttributeRequirements/;
-const ER_CASTER = /^(Staff|Wand|Sceptre|Focus)$/, ER_DEF = /^(Helmet|Gloves|Boots|Body Armour|Shield|Buckler|Belt|Ring|Amulet|Quiver)$/;
+const ER_CASTER = /^(Staff|Wand|Sceptre|Focus)$/, ER_DEF = /^(Helmet|Gloves|Boots|Body Armour|Shield|Buckler|Tower Shield|Crest Shield|Targe|Belt|Ring|Amulet|Quiver)$/;
 // what counts as useful before the player edits it: by the main mods' tags; without them by the build's main skill
 // (spell / attack / minion gem tags) or, with no build, by the item class (jewellery: every kind of damage)
 const ER_JEWEL = /^(Ring|Amulet|Belt)$/;
@@ -1796,11 +1796,11 @@ combo($('#erMainAdd'), q => erFams().filter(f => !ER.main.includes(erKey(f)) && 
 // early: the player's own item (from the build or pasted) and a base picker: class, defence, base — plain lists, names
 // as in the game (English)
 const CLS_EN = {'Helmet': 'Helmet', 'Body Armour': 'Body Armour', 'Gloves': 'Gloves', 'Boots': 'Boots', 'Shield': 'Shield',
-  'Buckler': 'Buckler', 'Focus': 'Focus', 'Quiver': 'Quiver', 'Ring': 'Ring', 'Amulet': 'Amulet', 'Belt': 'Belt', 'Staff': 'Staff',
+  'Buckler': 'Buckler', 'Tower Shield': 'Tower Shield', 'Crest Shield': 'Crest Shield', 'Targe': 'Targe', 'Focus': 'Focus', 'Quiver': 'Quiver', 'Ring': 'Ring', 'Amulet': 'Amulet', 'Belt': 'Belt', 'Staff': 'Staff',
   'Warstaff': 'Quarterstaff', 'Wand': 'Wand', 'Sceptre': 'Sceptre', 'Bow': 'Bow', 'Crossbow': 'Crossbow', 'Spear': 'Spear', 'Flail': 'Flail',
   'Talisman': 'Talisman', 'Dagger': 'Dagger', 'Claw': 'Claw', 'One Hand Sword': 'One Hand Sword', 'Two Hand Sword': 'Two Hand Sword',
   'One Hand Axe': 'One Hand Axe', 'Two Hand Axe': 'Two Hand Axe', 'One Hand Mace': 'One Hand Mace', 'Two Hand Mace': 'Two Hand Mace'};
-const CLS_GROUPS = [['Armour', ['Helmet', 'Body Armour', 'Gloves', 'Boots', 'Shield', 'Buckler', 'Focus', 'Quiver']], ['Jewellery', ['Ring', 'Amulet', 'Belt']]];
+const CLS_GROUPS = [['Armour', ['Helmet', 'Body Armour', 'Gloves', 'Boots', 'Shield', 'Tower Shield', 'Crest Shield', 'Targe', 'Buckler', 'Focus', 'Quiver']], ['Jewellery', ['Ring', 'Amulet', 'Belt']]];
 const DEF_EN = {str: 'Armour', dex: 'Evasion', int: 'Energy Shield', str_dex: 'Armour / Evasion', str_int: 'Armour / Energy Shield',
   dex_int: 'Evasion / Energy Shield', str_dex_int: 'Armour / Evasion / Energy Shield'};
 const EP = {cls: '', def: '', raw: '', label: ''};
@@ -1834,8 +1834,8 @@ function pickList(inp, items, pick){
 }
 pickList($('#erClsSel'), () => {
   const classes = new Set(erAll().map(b => b.cls));
-  const weapons = [...classes].filter(c => !CLS_GROUPS.some(([, l]) => l.includes(c))).sort((a, b) => CLS_EN[a].localeCompare(CLS_EN[b]));
-  return [...CLS_GROUPS, ['Weapons', weapons]].flatMap(([g, l]) => l.filter(c => classes.has(c)).map(c => ({tx: CLS_EN[c], tg: g, v: CLS_EN[c], c})));
+  const weapons = [...classes].filter(c => !CLS_GROUPS.some(([, l]) => l.includes(c))).sort((a, b) => (CLS_EN[a] || a).localeCompare(CLS_EN[b] || b));
+  return [...CLS_GROUPS, ['Weapons', weapons]].flatMap(([g, l]) => l.filter(c => classes.has(c)).map(c => ({tx: CLS_EN[c] || c, tg: g, v: CLS_EN[c] || c, c})));
 }, it => { EP.cls = it.c; EP.def = ''; erPicker(); setTimeout(() => (erDefs().length > 1 ? $('#erDefSel') : $('#erBaseSel')).focus(), 0); });
 pickList($('#erDefSel'), () => erDefs().map(d => ({tx: DEF_EN[d] || d, tg: '', v: DEF_EN[d] || d, d})),
   it => { EP.def = it.d; erPicker(); setTimeout(() => $('#erBaseSel').focus(), 0); });

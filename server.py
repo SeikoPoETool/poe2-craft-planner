@@ -1250,6 +1250,11 @@ def run_craft(job, p):
         need = CRAFT.implied_quality(cd, ilvl, p.get("targets") or [])
         q = max(int((qi or {}).get("catalystQuality") or 0), need)
         prob.quality = 40 if 20 < q <= 40 else q
+        if prob.quality > 20 and CRAFT.BREACH_FRACTURED and need > 20 and \
+                sum(1 for t in prob.T if t["side"] == "P" and not t.get("opt")) >= prob.capP:
+            # 1.0: the Breach mod (a prefix) is fractured and stays: no prefix is left for it
+            raise ValueError(f"Для {need}% качества нужна Essence of the Breach, а с 1.0 её мод — фрактурный префикс навсегда: "
+                             f"уберите один из {prob.capP} нужных префиксов")
         final, alts, ctx = CRAFT.plan_auto(prob, budget=float(p.get("budget") or 0.35), fill=bool(p.get("fill")), progress=log)
         out = CRAFT.summarize(final, ctx)
         out.update(alts=alts, chances=CRAFT.chances(ctx, final["v"]), runes=ctx.runes_used, notes=prob.notes,
