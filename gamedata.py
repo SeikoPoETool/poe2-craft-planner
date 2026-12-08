@@ -9,14 +9,16 @@ import datetime as _dt
 import os as _os
 
 # ---------------------------------------------------------------- game version
-# 1.0.0 "Conquerors of Wraeclast" (launch 11.12.2026): the crafting rules below switch at launch by themselves (official
-# patch notes, pathofexile2.com/community/patch-notes). POE_RULES=1.0 / POE_RULES=0.5 forces one set (tests, a moved launch)
+# 1.0.0 "Conquerors of Wraeclast" (launch 11.12.2026): the crafting rules below are the 1.0 ones (official patch notes,
+# pathofexile2.com/community/patch-notes) — on by default already before launch, at the player's request.
+# POE_RULES=0.5 brings back the 0.5 rules (comparisons, tests)
 PATCH_1_0 = _dt.datetime(2026, 12, 11, 20, 0, tzinfo=_dt.timezone.utc)
-RULES = _os.environ.get("POE_RULES") or ("1.0" if _dt.datetime.now(_dt.timezone.utc) >= PATCH_1_0 else "0.5")
+RULES = _os.environ.get("POE_RULES") or "1.0"
 V1 = RULES.startswith("1")
 
-# default league (tests/regress.py prices); the UI has its own field, filled from the trade site's league list
-DEFAULT_LEAGUE = "Conquerors of Wraeclast" if V1 else "Forbidden Rites"
+# default league (tests/regress.py prices); the UI has its own field, filled from the trade site's league list.
+# The new league has no prices before it starts
+DEFAULT_LEAGUE = "Conquerors of Wraeclast" if _dt.datetime.now(_dt.timezone.utc) >= PATCH_1_0 else "Forbidden Rites"
 
 # ---------------------------------------------------------------- affix limits and other hard rules
 AFFIX_MAX = {"P": 3, "S": 3}       # a rare item: 3 prefixes + 3 suffixes (Serle's Triumph rune: +1 suffix)
