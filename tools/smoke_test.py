@@ -11,6 +11,8 @@ PORT = 8791
 B = f"http://127.0.0.1:{PORT}"
 H = {"Origin": B, "Referer": B + "/", "Content-Type": "application/json"}
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+from gamedata import DEFAULT_LEAGUE  # noqa: E402 — the current league: poe.ninja may have no Standard prices after a patch
 
 
 def call(path, body=None, timeout=600):
@@ -65,7 +67,7 @@ def main():
             st = dict(json.load(f)["state"])
         st["targets"] = [t for t in st["targets"] if t.get("on", True)]
         st["start"] = None
-        job = call("/api/craft", dict(st, league="Standard", fill=False, noPutref=False)).get("job")
+        job = call("/api/craft", dict(st, league=DEFAULT_LEAGUE, fill=False, noPutref=False)).get("job")
         if not job:
             fail("craft did not start", log)
         t0 = time.time()

@@ -34,6 +34,33 @@ try:
     MODW = json.load(open(os.path.join(HERE, "engine", "mod_weights.json"), encoding="utf-8"))
 except Exception:
     MODW = {}
+try:  # mods, tiers, mod families, essences and alloys of the current patch (tools/update_poe2db.py)
+    DB = json.load(open(os.path.join(HERE, "engine", "poe2db.json"), encoding="utf-8"))
+except Exception:
+    DB = {}
+
+
+def patch_data(cd):
+    """the mod pools of the current patch in place of Path of Building's, whose item mods come days after a patch. Same
+    fields; new ones: "fam" of a mod (in game one mod per family: +3 to all Spell Skills and +4 to Fire Spell Skills
+    exclude each other), cd["w"] = published or estimated weights, "eq" of an essence = the level of the natural tier of
+    the same stat it reaches. POE_RULES=0.5 (or a class the file does not have): Path of Building's pools stay"""
+    pg = (DB.get("pages") or {}).get(weight_page(cd["cls"], set(cd.get("tags") or []))) if V1 else None
+    if not pg or cd.get("w") is not None:
+        return cd
+    M_ = DB["mods"]
+
+    def view(i, **kw):
+        s, g, fam, lv, lines, tags, _ = M_[i]
+        return dict({"id": i, "side": s, "group": g, "fam": fam, "level": lv, "lines": lines, "tags": tags}, **kw)
+    cd["pool"] = [view(i) for i in pg["normal"]]
+    cd["w"] = {i: w for i, w in pg["normal"].items() if w}
+    cd["marksmanPool"] = [view(i, marksman=True) for i in pg["runes"].get("marksman") or []]
+    cd["desPool"] = [view(i, lord=l) for l, ids in pg["des"].items() for i in ids]
+    cd["essences"] = [view(i, name=n, level=lv, eq=eq) for n, i, lv, eq in pg["ess"]]
+    cd["alloys"] = [view(i) for _, i in pg["alloys"]]
+    cd["alloyNames"] = dict(pg["alloys"])
+    return cd
 
 
 def weight_page(cls, tags):
@@ -62,7 +89,7 @@ def rank_weights(cd, known):
 def weigher(cd):
     """weight of a mod tier: the poe2db value for this base type; a tier without one (Kolr's Marksman mods,
     Abyssal lord mods) gets the mean published weight of tiers of the same rank (1st, 2nd, ... from the top)"""
-    known = MODW.get(weight_page(cd["cls"], set(cd.get("tags") or [])), {})
+    known = cd["w"] if cd.get("w") is not None else MODW.get(weight_page(cd["cls"], set(cd.get("tags") or [])), {})
     rw = rank_weights(cd, known)
     est = {}
     for lst in (cd["pool"], cd.get("marksmanPool") or [], cd.get("desPool") or []):
@@ -343,8 +370,9 @@ def catalog(cd, ilvl, kolr):
            for e in cd["essences"] if e.get("side")]
     amap = {a["id"]: a for a in cd["alloys"]}
     alloys = []
-    for name, per in ALLOYS.items():
-        a = amap.get(per.get(cd["cls"]))
+    names = cd["alloyNames"] if cd.get("alloyNames") is not None else {n: per.get(cd["cls"]) for n, per in ALLOYS.items()}
+    for name, aid in names.items():
+        a = amap.get(aid)
         if a and a.get("side"):
             alloys.append({"kind": "alloy", "name": name, "side": a["side"], "group": a["group"], "level": a["level"],
                            "text": " / ".join(a["lines"]), "lines": a["lines"], "id": a["id"], "tags": a.get("tags") or []})
@@ -458,10 +486,19 @@ def targets_from_item(cd, ilvl, kolr):
 class Pool:
     def __init__(self, mods, ilvl, wfn):
         self.g = {"P": {}, "S": {}}
+        fam = {}
         for m in mods:
             s = m.get("side")
             if s in self.g and m["level"] <= ilvl:
                 self.g[s].setdefault(m["group"], []).append((m["level"], wfn(m)))
+                for f in m.get("fam") or ():
+                    fam.setdefault((s, f), set()).add(m["group"])
+        # groups of one family exclude each other on an item: {side: {group: every group it blocks, itself included}}
+        self.kin = {"P": {}, "S": {}}
+        for (s, _), gs in fam.items():
+            if len(gs) > 1:
+                for g in gs:
+                    self.kin[s][g] = self.kin[s].get(g, frozenset((g,))) | gs
         for s in self.g:
             for g in self.g[s]:
                 self.g[s][g].sort()
@@ -473,6 +510,14 @@ class Pool:
 
     def fl(self, s, g, f):
         return min(f, self.top[s].get(g, f))
+
+    def blocked(self, s, mods):
+        """groups of side s that cannot roll on an item with these mods"""
+        out, kin = {m.g for m in mods if m.g is not None and m.s == s}, self.kin[s]
+        if kin:
+            for g in [g for g in out if g in kin]:
+                out |= kin[g]
+        return out
 
     def junk_level(self, s, f, rng):
         """level of a random non-target mod (needed only for Omen of Whittling)"""
@@ -562,7 +607,8 @@ class Ctx:
         self.ilvl, self.cls, self.max = ilvl, cls, {"P": AFFIX_MAX["P"], "S": max_s}
         # currency with a minimum modifier level cannot be used on an item of a lower item level (Perfect Exalted, 50,
         # on an ilvl 45 base; Ancient bones, 40): priced out, so no strategy uses it
-        self.too_high = {CUR[k][q] for k, fl in FLOOR.items() for q, f in fl.items() if q and f > ilvl}
+        self.too_high = {CUR[k][q] for k, fl in FLOOR.items() if k in CUR for q, f in fl.items() if q and f > ilvl}
+        self.up = any(t.get("hi") for t in targets)  # wanted mods are taken one tier lower and upgraded at the end
         if ANCIENT_BONE_FLOOR > ilvl:
             self.too_high |= {f"Ancient {b}" for b in ("Collarbone", "Rib", "Jawbone", "Vertebrae", "Finger", "Cranium")}
         self.max_c, self.base_price, self.start = max_c, base_price, start
@@ -580,7 +626,8 @@ class Ctx:
             seen = {}
             for t in targets:
                 if t["side"] == s and t["src"] in ("natural", "desecrated") and self.dpool.g[s].get(t["group"]):
-                    seen.setdefault(t["group"], []).append(t)
+                    # a desecrated mod cannot be upgraded by a Forgemark: the bone has to give the wanted tier itself
+                    seen.setdefault(t["group"], []).append(dict(t, minLevel=t["hi"]) if t.get("hi") else t)
             self.dtg[s] = list(seen.items())
         self.ltg = {l: {s: [(g, ts) for g, ts in self.dtg[s] if p.g[s].get(g)] for s in "PS"} for l, p in self.lords.items()}
         for p in [self.pool, self.dpool] + list(self.lords.values()):
@@ -614,7 +661,8 @@ class Ctx:
             for e in eq:
                 if e["side"] != s:
                     continue
-                al = [dict(t, group=e["group"], minLevel=e["minLevel"], text=e["text"]) for t in slots if t["group"] != e["group"]]
+                al = [dict(t, group=e["group"], minLevel=e["minLevel"], text=e["text"], hi=e.get("hi"), plow=e.get("plow", 0), upt=e.get("upt"))
+                      for t in slots if t["group"] != e["group"]]
                 if not al:
                     continue
                 self.alias_text[(s, e["group"])] = e["text"]
@@ -624,15 +672,31 @@ class Ctx:
                 for tab, pool in ((self.tg, self.pool), (self.dtg, self.dpool)):
                     if not pool.g[s].get(e["group"]):
                         continue
+                    al_ = [dict(a, minLevel=a["hi"]) if tab is self.dtg and a.get("hi") else a for a in al]
                     row = next((r for r in tab[s] if r[0] == e["group"]), None)
                     if row is None:
-                        tab[s].append((e["group"], list(al)))
+                        tab[s].append((e["group"], list(al_)))
                     else:
-                        row[1].extend(al)
+                        row[1].extend(al_)
                 for p in [self.pool, self.dpool] + list(self.lords.values()):
                     p.tgroups[s].add(e["group"])
                     p._T.clear() if hasattr(p, "_T") else None
         self.ltg = {l: {s: [(g, ts) for g, ts in self.dtg[s] if p.g[s].get(g)] for s in "PS"} for l, p in self.lords.items()}
+
+    def forge(self, q):
+        """the Forgemark material of this item class (q: grade, or "up"), None without a price: unlike a forgotten orb at
+        0.01 div, a material nobody sells yet must not look like a bargain"""
+        n = FORGE.get(forge_kind(self.cls), {}).get(q)
+        return n if n and self.prices.get(n) is not None else None
+
+    def hi_of(self, m):
+        """(level wanted, text of the step) for a wanted mod on the item that may be one tier low; None otherwise"""
+        if not self.up or m.t < 0 or m.fr or m.de or m.cr:
+            return None
+        t = self.targets[m.t]
+        if m.g is not None and m.g != t["group"]:
+            t = next((a for a in self.alias_of.get(m.t, []) if a["group"] == m.g), t)
+        return (t["hi"], t["upt"]) if t.get("hi") else None
 
     def mtext(self, m):
         """text of a wanted mod on the item (a pool alias shows its own text)"""
@@ -865,13 +929,14 @@ class Sim:
     def _fw(self, Fs, f, it=None):
         """weight of the acceptable targets per side at floor f (groups already on the item cannot roll)"""
         pool = self.c.pool
-        present = {(m.s, m.g) for m in (it.mods if it else []) if m.g is not None}
-        return {x: sum(pool.W(F["group"], x, f, F["minLevel"]) for F in Fs if F["side"] == x and (x, F["group"]) not in present)
+        no = {x: pool.blocked(x, it.mods) if it else () for x in "PS"}
+        return {x: sum(pool.W(F["group"], x, f, F["minLevel"]) for F in Fs if F["side"] == x and F["group"] not in no[x])
                 for x in "PS"}
 
     def _pick_f(self, Fs, side, f, it=None):
         """which acceptable target came, by weight, on that side"""
-        cand = [F for F in Fs if F["side"] == side and not any(m.g == F["group"] and m.s == side for m in (it.mods if it else []))]
+        no = self.c.pool.blocked(side, it.mods) if it else ()
+        cand = [F for F in Fs if F["side"] == side and F["group"] not in no]
         ws = [self.c.pool.W(F["group"], side, f, F["minLevel"]) for F in cand]
         r = self.r.random() * sum(ws)
         for F, w in zip(cand, ws):
@@ -1243,7 +1308,75 @@ class Sim:
         return it
 
     def _m(self, F):
-        return M(F["side"], F["group"], F["i"], lv=F["minLevel"])
+        lv = F["minLevel"]
+        if F.get("hi") and self.r.random() >= F["plow"]:
+            lv = F["hi"]  # taken one tier low or as wanted, by their weights
+        return M(F["side"], F["group"], F["i"], lv=lv)
+
+    def upgrade(self, it):
+        """the last step of a craft that took mods one tier low: an Upgrading Forgemark on each of them, then one reforge"""
+        low = [(m, *self.c.hi_of(m)) for m in it.mods if self.c.hi_of(m)]
+        if self.ia:
+            low = [x for x in low if self.ask(f"Какой тир у «{self.c.mtext(x[0])}»?",
+                                              [("Нужный или выше", False), ("На тир ниже", True)], it)]
+        else:
+            low = [x for x in low if x[0].lv < x[1]]
+        if not low:
+            return
+        name = self.c.forge("up")
+        ways = list(dict.fromkeys(t["upt"] for t in self.c.targets if t.get("upt")))
+        step = f"Поднять тир: {name} на каждый мод, который на тир ниже нужного ({'; '.join(ways)}), затем перековать на {BENCH}"
+        for m, hi, _ in low:
+            self.pay(step, name)
+            m.lv, m.fr = hi, 1
+
+    def mark_first(self, Fs):
+        """the first mod fractured by a Forgemark: a rare from a white base, a mark in place of one of its mods, reforge;
+        a miss = a new base (a reforged item is fractured and takes no second mark). Returns the rare, None if impossible"""
+        c, pool = self.c, self.c.pool
+        tar = [CUR["transmute"][""], CUR["augment"][""], CUR["regal"][""]]
+        base = c.base_price + sum(c.price(x) for x in tar) + sum(c.price(ARTIFICER) + c.price(n) for n in self.runes_each)
+        best = None
+        for q in ("", "Greater", "Perfect"):
+            f, name = FLOOR["forge"][q], c.forge(q)
+            if not name or q and f > c.ilvl:
+                continue
+            w = self._fw(Fs, f)
+            for s in "PS":
+                if w[s] > 0:
+                    p = w[s] / pool.T(s, f)
+                    e = (base + c.price(name)) / p
+                    if best is None or e < best[0]:
+                        best = (e, p, s, f, name)
+        if best is None:
+            return None
+        _, p, s, f, name = best
+        step = (f"Поймать «{self._goal(Fs)}» сразу фрактурным, каждый раз новая база: " + " + ".join(tar) +
+                (" + " + " + ".join(self.runes_each) + " в сокет" if self.runes_each else "") +
+                f", {name} на любой {SIDE_RU[s]}, перековать на {BENCH}")
+        k = 1 if self.ia else self.geom(p)
+        if k is None:
+            return None
+        self.pay(step, "Белая база", k, price=c.base_price)
+        for x in tar:
+            self.pay(step, x, k)
+        for n in self.runes_each:
+            self.pay(step, ARTIFICER, k); self.pay(step, n, k)
+        self.pay(step, name, k)
+        self.fp += 1
+        Fs = [F for F in Fs if F["side"] == s]
+        if self.ia:
+            self.ask_until(self._goal(Fs), ["новая база", "→", " + ".join(tar), "→", name, "→", BENCH], None)
+            F = self._ask_f(Fs, None)
+        else:
+            self.tally(step, True, k)
+            F = self._pick_f(Fs, s, f)
+        it = It([self._m(F)], 2)
+        it.mods[0].fr = 1
+        # the two other mods of the rare: one on the other side, the third on either
+        self.add(it, 0, "S" if s == "P" else "P", "Какой ещё мод на предмете?")
+        self.add(it, 0, None, "А третий мод?")
+        return it
 
     def magic_annul(self, step, Fs, q):
         """one white base: Transmute (+ Augment); on a miss Annul (one of the two mods) + Augment into the freed side"""
@@ -1376,7 +1509,7 @@ class Sim:
     def draw(self, it, s, f, exclude=(), miss=None, pool=None, tg=None):
         pool = pool or self.c.pool
         tg = tg or self.c.tg
-        present = {m.g for m in it.mods if m.g is not None and m.s == s}
+        present = pool.blocked(s, it.mods)
         present.update(exclude)
         total = pool.T(s, f) - sum(pool.W(g, s, f) for g in present)
         if total <= 0:
@@ -1405,8 +1538,7 @@ class Sim:
         if len(sides) == 1:
             return sides[0]
         pool = pool or self.c.pool
-        a, b = (max(pool.T(s, f) - sum(pool.W(m.g, s, f) for m in it.mods if m.s == s and m.g is not None), 1e-9)
-                for s in sides)
+        a, b = (max(pool.T(s, f) - sum(pool.W(g, s, f) for g in pool.blocked(s, it.mods)), 1e-9) for s in sides)
         return sides[0] if self.r.random() * (a + b) < a else sides[1]
 
     def add(self, it, f, side=None, q="Что добавилось?", pool=None):
@@ -1417,7 +1549,7 @@ class Sim:
         if self.ia:
             miss, opts = self.missing(it), []
             for s in sides:
-                present = {m.g for m in it.mods if m.s == s and m.g is not None}
+                present = self.c.pool.blocked(s, it.mods)
                 for t in miss:
                     if t["side"] == s and t["src"] in ("natural", "essence", "desecrated") and t["group"] not in present \
                             and self.c.pool.W(t["group"], s, f, t["minLevel"]) > 0:
@@ -1811,7 +1943,7 @@ class Sim:
             for attempt in range(2 if echoes else 1):
                 if attempt:
                     self.pay(step, ECHOES)
-                opts = [(f"«{self.c.targets[i]['text']}» — выбрать его", M(u.s, self.c.targets[i]["group"], i, lv=self.c.targets[i]["minLevel"]))
+                opts = [(f"«{self.c.targets[i].get('hit') or self.c.targets[i]['text']}» — выбрать его", M(u.s, self.c.targets[i]["group"], i, lv=self.c.targets[i]["minLevel"]))
                         for i in sorted(missi)]
                 here = {m.g for m in it.mods if m.s == u.s and m.g is not None} | {o[1].g for o in opts}
                 for i in sorted(missi):  # the rest of the pool fills the same slot
@@ -1889,6 +2021,13 @@ class Sim:
                 fresh = True
                 if self.ops >= self.cap:
                     return None
+            if frac and v["fmode"] == "mark" and not c.start:
+                it = self.mark_first(Fs)
+                if it is not None and v["first"] != "any":
+                    got = next(m.t for m in it.mods if m.fr)
+                    if got != v["first"] and not self._swap(v["first"], got):
+                        self.relaxed = True  # another wanted mod is the fractured one: the planned one may be an ordinary mod
+                return it
             if not (it is not None and on(it)):
                 if v["fget"].startswith("chaos"):
                     cq = v["fget"].partition(":")[2]
@@ -2397,7 +2536,7 @@ class Sim:
                 if ds:
                     t = min(ds, key=lambda x: self._p_slam(x) or 1)
                     bq, bk = v["bone"], bone_kind(c.cls)
-                    what = f"мод из пула ({SIDE_RU[t['side']]})" if t.get("opt") else f"«{t['text']}»"
+                    what = f"мод из пула ({SIDE_RU[t['side']]})" if t.get("opt") else f"«{t.get('hit') or t['text']}»"
                     step = f"Добавить {what}: {bq} {bk}" + \
                         (f" + {OMEN['necro'][t['side']]}" if self.room(it, 'S' if t['side'] == 'P' else 'P') > 0 and not self.has_mark(it, t['side']) else "") + \
                         (f" + {ECHOES}" if v["echoes"] else "")
@@ -2469,6 +2608,8 @@ class Sim:
         else:
             return False
         if not self.missing(it):
+            if c.up:
+                self.upgrade(it)
             # an optional finish that adds value: a bone in a free slot is a choice of 1 of 3 (with Abyssal Echoes, of 6)
             # instead of a blind Exalted; only one desecrated mod per item, so only if there is none yet
             sides = [x for x in "PS" if self.room(it, x) > 0]
@@ -2733,6 +2874,8 @@ def describe(v, ctx):
         if F["frac"]:
             out.insert(0, f"фрактур «{F['text']}»: {how}, затем " +
                        (f"3 мода + кость (шанс 1/3; {acc})" if v["fmode"] == "bone" else f"4 мода (шанс 1/4; {acc})"))
+            if v.get("fmode") == "mark":
+                out[0] = f"фрактур «{F['text']}» меткой: {FORGE[forge_kind(ctx.cls)]['']} или выше сортом на редком, каждый раз новая база ({acc})"
         else:
             out.insert(0, f"сначала «{F['text']}» ({acc}): {how}")
     have = {m.t for m in ctx.start.mods} if ctx.start else set()
@@ -2902,6 +3045,9 @@ def _plan(ctx, budget=1.0, fill=False, progress=None, do_final=True, template=No
             continue
         Fs = ctx.anyset if fi == "any" else [ctx.targets[fi]]
         vs = []
+        if (fi == "any" or Fs[0]["frac"]) and not ctx.start and any(ctx.forge(q) for q in ("", "Greater", "Perfect")):
+            # fractured at once by a Forgemark instead of a Fracturing Orb
+            vs += [dict(base, first=fi, fget="", fmode="mark", facc=facc, keep=1) for facc in faccs(ctx, fi)]
         for fget in ("", "Greater", "Perfect", "annul", "annul:Greater", "annul:Perfect", "chaos", "chaos:Greater", "chaos:Perfect"):
             if fi != "any" and Fs[0].get("role") == "chaos" and not fget.startswith("chaos"):
                 continue  # the player's role: this mod by Chaos Orbs
@@ -3236,8 +3382,9 @@ class Problem:
                     self.runes["kolr"] = True
                     x["mk"] = True  # rolls only with Kolr's Hunt socketed
                 for e in cd["essences"]:
-                    if e.get("side") == x["side"] and e["group"] == x["group"] and e["level"] >= x["minLevel"] and e["level"] <= ilvl:
-                        x["ess"].append({"name": e["name"], "magic": not is_rare_essence(e["name"]), "level": e["level"]})
+                    eq = e.get("eq", e["level"])  # the natural tier it reaches, not the level its own mod has
+                    if e.get("side") == x["side"] and e["group"] == x["group"] and eq >= x["minLevel"] and e["level"] <= ilvl:
+                        x["ess"].append({"name": e["name"], "magic": not is_rare_essence(e["name"]), "level": eq})
                 x["ess"].sort(key=lambda e: e["level"])
             T.append(x)
         req = [t for t in T if not t["opt"]]
@@ -3268,6 +3415,10 @@ class Problem:
             self.runes["serle"] = True
         mods = cd["pool"] + (mk if self.runes.get("kolr") else [])
         self.pool = Pool(mods, ilvl, wfn)
+        need_ = [t for t in T if not t["opt"] and t["fixed"] is None]
+        for a, b in itertools.combinations(need_, 2):
+            if a["side"] == b["side"] and a["group"] != b["group"] and b["group"] in self.pool.kin[a["side"]].get(a["group"], ()):
+                raise ValueError(f"«{a['text']}» и «{b['text']}» — моды одного семейства: на одном предмете они вместе не бывают")
         # jewellery: per catalyst, the pool an Exalted Orb with Omen of Catalysing Exaltation rolls from (mods of its type
         # weigh x(1 + 0.2 * quality))
         self.cpools, self.cpools40 = {}, {}
@@ -3473,6 +3624,27 @@ class Problem:
             out.append(p)
         return out
 
+    def low_tier(self, side, group, lo):
+        """the tier right below the wanted one: (level, share of it among the accepted tiers, "its text → the wanted one")"""
+        ts = sorted({lv for lv, _ in self.pool.g[side].get(group, ())})
+        i = bisect.bisect_left(ts, lo)
+        if not 0 < i < len(ts):
+            return None
+        txt = {m["level"]: " / ".join(m["lines"]) for m in self.cd["pool"] + (self.cd.get("marksmanPool") or [])
+               if m.get("side") == side and m["group"] == group}
+        w = self.pool.W(group, side, 0, ts[i - 1])
+        low = w - self.pool.W(group, side, 0, ts[i])
+        return (ts[i - 1], low / w, f"«{txt.get(ts[i - 1], '')}» → «{txt.get(ts[i], '')}»") if low > 0 else None
+
+    def can_up(self, a):
+        """may this split take natural mods one tier low and upgrade them with Forgemarks at the end: the material has a
+        price, and nothing on the item is or gets fractured before (a fractured item takes no mark)"""
+        mat = FORGE.get(forge_kind(self.cd["cls"]), {}).get("up")
+        if not mat or self.prices.get(mat) is None or a["frac"] is not None or getattr(self, "quality", 0) > 20 or self.start_frac:
+            return False
+        return any(t["fixed"] is None and t["i"] != a["des"] and t["i"] not in a["ess"] and
+                   self.low_tier(t["side"], t["group"], t["minLevel"]) for t in self.T)
+
     def assignments(self):
         """candidate splits: which mod is desecrated, which fractured, which made by an essence"""
         have = getattr(self, "have", set())
@@ -3518,6 +3690,12 @@ class Problem:
 
     def ctx(self, a):
         tg = []
+
+        def lower(x):
+            """the same target one tier lower: accepted during the craft, upgraded at the end"""
+            lt = self.low_tier(x["side"], x["group"], x["minLevel"])
+            return dict(x, minLevel=lt[0], hi=x["minLevel"], plow=lt[1], upt=lt[2], hit=x["text"],
+                        text=x["text"] + " (или на тир ниже)") if lt else x
         for t in self.T:
             src, name, magic = t["fixed"] or "natural", t["name"], t["magic"]
             if t["fixed"] is None:
@@ -3534,6 +3712,8 @@ class Problem:
                        "lord": t["lord"] if src == "desecrated" else None, "opt": t["opt"], "mk": bool(t.get("mk")),
                        "ess_opts": [e for e in t.get("ess") or [] if e.get("magic")], "ess_all": list(t.get("ess") or []),
                        "role": t.get("role") or ""})
+        if a.get("up"):
+            tg = [lower(t) if t["src"] == "natural" else t for t in tg]
         runes = dict(self.runes)
         n_cr = sum(1 for t in tg if t["src"] in ("essence", "alloy"))
         if n_cr > 1:
@@ -3543,11 +3723,19 @@ class Problem:
         runes_once = [RUNE[k] for k in ("serle", "astrid") if runes.get(k) and k not in self.runes_have]
         c = Ctx(self.pool, tg, self.prices, self.ilvl, self.cd["cls"], self.capS + 1 if runes.get("serle") else self.capS,
                 CRAFTED_MAX + 1 if runes.get("astrid") else CRAFTED_MAX, self.base_price, self.start, runes_once, [], self.dpool, self.lords)
+        if c.up and self.start:  # a mod of the player's item one tier under the goal counts: it only needs the mark
+            c.start = self.start.copy()
+            for m in c.start.mods:
+                if m.t < 0 and m.g is not None and not (m.fr or m.de or m.cr):
+                    t = next((t for t in tg if t.get("hi") and t["side"] == m.s and t["group"] == m.g and m.lv >= t["minLevel"]
+                              and not any(x.t == t["i"] for x in c.start.mods)), None)
+                    if t:
+                        m.t = t["i"]
         c.need_opt = self.need_opt
         c.free_sockets = self.free_sockets
         c.quality = getattr(self, "quality", 0)
         c.cpools = {} if c.quality else self.cpools  # quality the goal needs is not to be burnt by the omen
-        c.cpools40 = {} if c.quality else self.cpools40
+        c.cpools40 = {} if c.quality or c.up else self.cpools40  # (40% needs the fractured Breach mod: no marks after it)
         # the catalyst that scales most of the wanted mods (by their tags)
         tagmap = {}
         for m in self.cd["pool"] + (self.cd.get("desPool") or []) + self.cd["essences"] + self.cd["alloys"]:
@@ -3559,13 +3747,16 @@ class Problem:
                     votes[name] = votes.get(name, 0) + 1
         c.catalyst = max(votes, key=votes.get) if votes else None
         c.max["P"] = self.capP
+        low = (lambda eq: [lower(e) for e in eq]) if c.up else (lambda eq: eq)
         if getattr(self, "pool_eq", None):
-            c.pool_alias(self.pool_eq, self.pool_picked)
+            c.pool_alias(low(self.pool_eq), self.pool_picked)
         for eq, picked in getattr(self, "pool_groups", None) or []:
-            c.pool_alias(eq, picked)
+            c.pool_alias(low(eq), picked)
         c.kolr = RUNE["kolr"] if runes.get("kolr") and "kolr" not in self.runes_have else None
         c.runes_have = set(self.runes_have)
         d = [f"из пула ловим: {', '.join('«' + x + '»' for x in self.pool_pick)}"] if self.pool_pick else []
+        if c.up:
+            d.append(f"моды берём и на тир ниже, в конце поднимаем: {FORGE[forge_kind(c.cls)]['up']} + {BENCH}")
         if a["des"] is not None:
             d.append(f"десекрейтом «{self.T[a['des']]['text']}»")
         for i, e in a["ess"].items():
@@ -3611,6 +3802,8 @@ def plan_auto(prob, budget=0.4, fill=False, progress=None):
     cheap = {i for i, v in bc.items() if v is None}
     if cheap:
         pairs = [(p, a) for p, a in pairs if a["des"] not in cheap] or pairs
+    if FORGE:  # the same splits with the wanted mods taken one tier low too (Upgrading Forgemarks at the end)
+        pairs += [(p, dict(a, up=True)) for p, a in pairs if p.can_up(a)]
     asg = [a for _, a in pairs]
     base = {"first": None, "fget": "", "fmode": "none", "slam": "Perfect", "greater": True, "fix": "value", "cw": "gamble",
             "echoes": True, "bone": "Preserved", "light": True, "fill": False}
@@ -3621,6 +3814,8 @@ def plan_auto(prob, budget=0.4, fill=False, progress=None):
     ctxs = [p.ctx(a) for p, a in pairs]
     for k, (a, c) in enumerate(zip(asg, ctxs)):
         for pv in presets:
+            if a["frac"] is not None and not c.start and any(c.forge(q) for q in ("", "Greater", "Perfect")):
+                jobs.append((c, dict(pv, first=a["frac"], fget="", fmode="mark"), 150)); owner.append(k)
             if a["frac"] is not None:
                 F = pairs[k][0].T[a["frac"]]
                 qs = [q for q in ("Perfect", "Greater", "") if c.pool.W(F["group"], F["side"], FLOOR["transmute"][q], F["minLevel"]) > 0][:1]
@@ -3731,7 +3926,7 @@ def plan_auto(prob, budget=0.4, fill=False, progress=None):
     # of crafting, and the quick screen's presets rank it poorly (Hysteria 258 vs a bone 244, tuned: 88 vs 96)
     # and with or without a fracture: the screen's short runs rank a fracture route and a plain one with the same
     # essence by noise (gloves: Chaos on a one-mod rare + Hysteria, 60 div, lost the screen to a fracture route, 103)
-    fam = lambda k: (id(pairs[k][0]), tuple(sorted(pairs[k][1]["ess"])), pairs[k][1]["frac"] is None)
+    fam = lambda k: (id(pairs[k][0]), tuple(sorted(pairs[k][1]["ess"])), pairs[k][1]["frac"] is None, bool(pairs[k][1].get("up")))
     full, fams = order[:1], {fam(order[0])}
     top_s = score(best_of[order[0]])
     for k in order[1:]:

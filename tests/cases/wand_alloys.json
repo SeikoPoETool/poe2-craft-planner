@@ -1,6 +1,6 @@
 {
  "name": "wand_alloys",
- "note": "Палочка-цель: +спеллы и Alloy с Crystallisation (порядок крафт-модов)",
+ "note": "Палочка-цель: +спеллы и Alloy с Crystallisation (порядок крафт-модов) (1.0: +3 к спеллам, префикс)",
  "link": "1b747174",
  "state": {
   "base": "Dueling Wand",
@@ -10,10 +10,10 @@
   "targets": [
    {
     "kind": "natural",
-    "side": "S",
+    "side": "P",
     "group": "GlobalIncreaseSpellSkillGemLevelWeapon",
-    "minLevel": 78,
-    "text": "+4 to Level of all Spell Skills",
+    "minLevel": 60,
+    "text": "+3 to Level of all Spell Skills",
     "lord": null,
     "desOnly": false,
     "opt": false,

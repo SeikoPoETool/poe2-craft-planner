@@ -44,7 +44,9 @@ PAGE = {"Gloves": "Gloves", "Helmet": "Helmets", "Body Armour": "Body_Armours", 
         "Two Hand Mace": "Two_Hand_Maces",
         # 1.0 splits shields into Tower Shields, Crest Shields and Targes (Bucklers stay): used only if Path of Building
         # names them as classes of their own (page names as poe2db is expected to use; check on patch day)
-        "Tower Shield": "Tower_Shields", "Crest Shield": "Crest_Shields", "Targe": "Targes"}
+        "Tower Shield": "Tower_Shields", "Crest Shield": "Crest_Shields", "Targe": "Targes",
+        "Trap": "Traps"}  # 1.0: the Shadow's two-hand weapon (Path of Building type TrapTool)
+GONE_BASES = {"Stout Crossbow"} if V1 else set()  # 1.0: can no longer be obtained — not offered as a base to craft
 ATTR = ("str_dex_int", "str_dex", "str_int", "dex_int", "str", "dex", "int")
 
 JEWELLERY = {"Ring", "Amulet", "Belt"}
@@ -65,6 +67,18 @@ FLOOR = {
     "regal": {"": 0, "Greater": 35, "Perfect": 50}, "exalt": {"": 0, "Greater": 35, "Perfect": 50},
     "chaos": {"": 0, "Greater": 35, "Perfect": 50},
 }
+# 1.0, Conquerors of Wraeclast: Forgemarks. A mark takes the place of a modifier of your choice; at the Forgemaster's
+# Bench every mark of the item turns at once into a random *fractured* modifier from the pool the item could normally
+# roll (Greater / Perfect: modifier level >= 35 / 50). No limit of marks, but an item that already has a fractured
+# modifier takes none. An Upgrading Forgemark ("up") keeps its modifier and raises it by one tier. (Game keyword texts.)
+# Assumed, not stated by the game: the new modifier is of the same affix type as the marked one, the item has to be rare,
+# an upgraded modifier is fractured too.
+# Bloodmarks (Bloodvials: one per item, a suffix, an exclusive Bloodforged modifier) are not modelled: their pool is unknown
+FORGE = {"weapon": {"": "Crimson Iron", "Greater": "Sanguine Iron", "Perfect": "Sovereign Iron", "up": "Crimson Copper"},
+         "armour": {"": "Scarlet Hide", "Greater": "Incurable Hide", "Perfect": "Undying Hide", "up": "Crimson Leather"},
+         "jewellery": {"": "Vermilion Gold", "Greater": "Auric Gold", "Perfect": "Eternal Gold", "up": "Crimson Silver"}} if V1 else {}
+FLOOR["forge"] = {"": 0, "Greater": 35, "Perfect": 50}
+BENCH = "Forgemaster's Bench"
 PUTREF, ALCHEMY = "Omen of Putrefaction", "Orb of Alchemy"
 BASES = ("Белая база", "Ваш предмет")  # priced by the base price field, not by poe.ninja
 OMEN = {
@@ -107,6 +121,11 @@ ROLES = {"frac": "фрактур", "chaos": "Chaos-спам", "slam": "Exalted",
 SIDE_RU = {"P": "префикс", "S": "суффикс"}
 
 
+def forge_kind(cls):
+    """which Forgemark materials an item class takes: "Weapon or Quiver", "Armour or Belt", "Amulet or Ring\""""
+    return "armour" if cls in ARMOUR or cls == "Belt" else "jewellery" if cls in JEWELLERY else "weapon"
+
+
 def bone_kind(cls):
     return "Collarbone" if cls in JEWELLERY else "Rib" if cls in ARMOUR else "Jawbone"
 
@@ -132,9 +151,12 @@ TRADE_CAT = {"Gloves": "armour.gloves", "Boots": "armour.boots", "Helmet": "armo
              "One Hand Sword": "weapon.onesword", "Two Hand Sword": "weapon.twosword", "One Hand Axe": "weapon.oneaxe",
              "Two Hand Axe": "weapon.twoaxe", "One Hand Mace": "weapon.onemace", "Two Hand Mace": "weapon.twomace",
              # 1.0 shield classes (still "Shields" in game): all shields until the trade site has categories of their own
-             "Tower Shield": "armour.shield", "Crest Shield": "armour.shield", "Targe": "armour.shield"}
+             "Tower Shield": "armour.shield", "Crest Shield": "armour.shield", "Targe": "armour.shield",
+             "Trap": "weapon.trap"}
 
-NINJA_TYPES = ("Currency", "Essences", "Runes", "Abyss", "Ritual", "Verisium", "Breach")  # + bones, omens, alloys, catalysts
+# + bones, omens, alloys, catalysts, Forgemark materials (poe.ninja names its sections as the trade site's exchange does;
+# an unknown section answers with an empty list)
+NINJA_TYPES = ("Currency", "Essences", "Runes", "Abyss", "Ritual", "Verisium", "Breach") + (("Forgemarks",) if V1 else ())
 
 META_RUNES = {"kolr": "Can roll Marksman modifiers", "serle": "+1 Suffix Modifier allowed",
               "astrid": "Can have 1 additional Crafted Modifier"}

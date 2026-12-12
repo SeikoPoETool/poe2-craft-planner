@@ -24,7 +24,7 @@ POB_MIN = 0.3   # with the build: a mod family is useful from this gain (% of th
 # the slot a base goes to (the first of a pair)
 SLOT = {"Helmet": "Helmet", "Gloves": "Gloves", "Boots": "Boots", "Body Armour": "Body Armour", "Belt": "Belt",
         "Amulet": "Amulet", "Ring": "Ring 1", "Shield": "Weapon 2", "Buckler": "Weapon 2", "Focus": "Weapon 2",
-        "Quiver": "Weapon 2", "Tower Shield": "Weapon 2", "Crest Shield": "Weapon 2", "Targe": "Weapon 2"}  # 1.0 shields
+        "Quiver": "Weapon 2", "Tower Shield": "Weapon 2", "Crest Shield": "Weapon 2", "Targe": "Weapon 2"}  # 1.0 shields; a Trap is a two-hand weapon: Weapon 1
 
 
 def slot_of(cls):
@@ -261,7 +261,7 @@ def plan_early(cd, ilvl, prices, base_price, budget, main, useful, pob=None, min
 
     def grade_(item):
         return grade(item, need, main, useful, pob)
-    ess = [{"name": e["name"], "side": e["side"], "group": e["group"], "level": e["level"], "rare": CRAFT.is_rare_essence(e["name"])}
+    ess = [{"name": e["name"], "side": e["side"], "group": e["group"], "level": e.get("eq", e["level"]), "rare": CRAFT.is_rare_essence(e["name"])}
            for e in cd["essences"] if e.get("side") and e["level"] <= ilvl and (e["side"], e["group"]) in ro.fam]
     cur, ref = [], None
     if mine:

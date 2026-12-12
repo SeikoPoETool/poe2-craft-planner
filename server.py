@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import craft as CRAFT
 import early as EARLY
-from gamedata import META_RUNES, NINJA_TYPES, TRADE_CAT
+from gamedata import GONE_BASES, META_RUNES, NINJA_TYPES, TRADE_CAT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.join(HERE, "engine")
@@ -235,6 +235,39 @@ def leagues():
     return [x["id"] for x in d["result"] if x.get("realm") == "poe2"]
 
 
+_QM_LOCK = threading.Lock()
+
+
+def ensure_querymods(log=None):
+    """the weighted trade search needs Path of Building's mod ranges per item category (Data/QueryMods.lua) for the
+    patch the game is on; Path of Building regenerates its copy by hand, days after a patch. The app makes its own
+    (engine/querymods.lua) from the live stat list of the trade site and the loaded Path of Building's mods, once per
+    Path of Building data version and at most weekly"""
+    eng = os.path.join(HERE, "engine")
+    mi = os.path.join(eng, "pob2", "src", "Data", "ModItem.lua")
+    stamp = f"{os.path.getsize(mi)}:{int(os.path.getmtime(mi))}" if os.path.exists(mi) else "?"
+    meta_p = os.path.join(eng, "querymods.json")
+    with _QM_LOCK:
+        try:
+            meta = json.load(open(meta_p, encoding="utf-8"))
+        except Exception:
+            meta = {}
+        fresh = time.time() - float(meta.get("t") or 0) < 7 * 86400
+        if meta.get("pob") == stamp and fresh and os.path.exists(os.path.join(eng, "querymods.lua")):
+            return
+        if log:
+            log("Обновляю данные трейда под текущий патч (один раз, ~20 с)")
+        d, _ = http_json(TRADE + "/data/stats")
+        if not d.get("result"):
+            raise RuntimeError("Трейд не отдал список статов")
+        with open(os.path.join(eng, "trade_stats.json"), "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        r = WORKER.call("genQueryMods")
+        if not r.get("ok"):
+            raise RuntimeError("PoB: " + str(r.get("error")))
+        json.dump({"pob": stamp, "t": time.time(), "stats": r["data"].get("stats")}, open(meta_p, "w"))
+
+
 def trade_stats():
     d, _ = http_json(TRADE + "/data/stats")
     out = []
@@ -244,14 +277,30 @@ def trade_stats():
     return out
 
 
+def ninja_div(d):
+    """divines per one unit of "primaryValue" in a poe.ninja answer. The primary currency differs by league: divine in an
+    old economy, chaos or exalted in a fresh one (Conquerors of Wraeclast started with chaos). 0: no divine rate yet"""
+    core = d.get("core") or {}
+    if (core.get("primary") or "divine") == "divine":
+        return 1.0
+    r = (core.get("rates") or {}).get("divine")  # how many divines one unit of the primary currency buys
+    if r:
+        return float(r)
+    v = next((l.get("primaryValue") for l in d.get("lines", []) if l.get("id") == "divine"), None)
+    return 1.0 / float(v) if v else 0.0
+
+
 def rates(league):
     def fetch():
         url = "https://poe.ninja/poe2/api/economy/exchange/current/overview?" + urllib.parse.urlencode({"league": league, "type": "Currency"})
         d, _ = http_json(url)
+        k = ninja_div(d)
+        if not k or not d.get("lines"):
+            raise RuntimeError("нет курса дивайна")
         r = {"divine": 1.0}
         for line in d.get("lines", []):
-            if line.get("primaryValue"):
-                r[line["id"]] = float(line["primaryValue"])
+            if line.get("primaryValue") and line["id"] != "divine":
+                r[line["id"]] = float(line["primaryValue"]) * k
         return r
     try:
         return cached("rates:" + league, 1800, fetch)
@@ -485,6 +534,7 @@ def _search_slot(p, slot, sw, log, n_top, n_cheap, required=True, refine=True, e
     use_heur = p.get("heur", True) is not False  # indirect mods PoB does not count (low confidence)
     jewel_base = p.get("jewelBase") or None
     is_jewel = slot.startswith("Jewel")
+    ensure_querymods(log)
     log("Считаю веса модов в PoB")
     wr = WORKER.call("weights", slot=slot, statWeights=sw, ignoreRes=ignore_res, base=jewel_base, extraStats=energy_stats(), heur=use_heur)
     if not wr.get("ok"):
@@ -1037,14 +1087,17 @@ def craft_icons(league):
 
 def craft_ninja(league):
     def fetch():
-        out, icons, raw = {}, {}, []
-        for t in NINJA_TYPES:
+        out, icons, raw, unit = {}, {}, [], 0.0
+        for t in NINJA_TYPES:  # Currency first: it has the divine rate every other section is converted with
             url = "https://poe.ninja/poe2/api/economy/exchange/current/overview?" + urllib.parse.urlencode({"league": league, "type": t})
             try:
                 d, _ = http_json(url)
             except Exception:
                 continue
-            pv = {l["id"]: l.get("primaryValue") for l in d.get("lines", [])}
+            unit = ninja_div(d) or unit
+            if not unit:
+                continue
+            pv = {l["id"]: (l.get("primaryValue") or 0) * unit for l in d.get("lines", [])}
             vol = {l["id"]: (l.get("maxVolumeCurrency"), l.get("maxVolumeRate")) for l in d.get("lines", [])}
             for it in d.get("items", []):
                 if pv.get(it["id"]):
@@ -1053,7 +1106,8 @@ def craft_ninja(league):
                 if it.get("image"):
                     icons[it["name"]] = "https://web.poecdn.com" + it["image"]
         if not out:
-            raise RuntimeError("poe.ninja не ответил — цены валюты недоступны")
+            raise RuntimeError(f"На poe.ninja пока нет цен валюты лиги {league}: она только началась или сайт не ответил. "
+                               "Выберите другую лигу или попробуйте позже")
         # a thinly traded item's headline value jumps around; the rate of the most traded exchange pair is what people
         # actually pay: when the two disagree by more than 3x, that rate wins
         cur = {"chaos": out.get("Chaos Orb"), "exalted": out.get("Exalted Orb"), "divine": 1.0}
@@ -1077,7 +1131,7 @@ def run_early(p):
     r = WORKER.call("craftData", raw=raw, base="" if raw else p.get("base") or "")
     if not r.get("ok"):
         raise ValueError(r.get("error"))
-    cd = r["data"]
+    cd = CRAFT.patch_data(r["data"])
     item = cd.get("item")
     ilvl = int((item or {}).get("ilvl") or p.get("ilvl") or 82)
     mine = None
@@ -1126,7 +1180,7 @@ def craft_parse(p):
     r = WORKER.call("craftData", raw=raw, base=p.get("base") or "")
     if not r.get("ok"):
         raise ValueError(r.get("error"))
-    cd = r["data"]
+    cd = CRAFT.patch_data(r["data"])
     item = cd.get("item")
     ilvl = int(p.get("ilvl") or (item or {}).get("ilvl") or 82)
     rl = (item or {}).get("runeLines") or []
@@ -1194,7 +1248,7 @@ def craft_bases():
     r = WORKER.call("craftData", base="Vaal Gloves", listBases=True)
     if not r.get("ok"):
         raise ValueError(r.get("error"))
-    return sorted(r["data"]["bases"], key=lambda b: (b["cls"], b["level"], b["name"]))
+    return sorted((b for b in r["data"]["bases"] if b["name"] not in GONE_BASES), key=lambda b: (b["cls"], b["level"], b["name"]))
 
 
 
@@ -1210,7 +1264,7 @@ def run_craft(job, p):
         r = WORKER.call("craftData", raw=current or "", base=p.get("base") or "")
         if not r.get("ok"):
             raise ValueError(r.get("error"))
-        cd = r["data"]
+        cd = CRAFT.patch_data(r["data"])
         ilvl = int(p.get("ilvl") or (cd.get("item") or {}).get("ilvl") or 82)
         log("Цены poe.ninja")
         prices = craft_prices(p.get("league") or "Standard")

@@ -16,3 +16,8 @@ __pycache__/
 
 # release packages (tools/package.py)
 dist/
+
+# made at runtime from the trade site and Path of Building (server.ensure_querymods)
+engine/querymods.lua
+engine/querymods.json
+engine/trade_stats.json
