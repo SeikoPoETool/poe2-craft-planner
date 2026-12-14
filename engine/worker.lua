@@ -180,6 +180,14 @@ local function genQueryMods()
       end
     end
   end
+  -- a type of the category table without bases in this Path of Building (its base lists differ between versions):
+  -- no tags = nothing spawns there, instead of an ipairs(nil) error inside the generator
+  local missing = {}
+  for _, types in pairs(names) do
+    for _, t in ipairs(types) do
+      if not tags[t] then tags[t] = {}; missing[#missing + 1] = t end
+    end
+  end
   local _, ci = upv(cls.InitMods, "curl")
   if ci then
     debug.setupvalue(cls.InitMods, ci, { easy = function()
@@ -212,7 +220,7 @@ local function genQueryMods()
   QueryMods = gen.modData
   local n = 0
   for _, g in pairs(gen.modData) do for _ in pairs(g) do n = n + 1 end end
-  return { stats = n }
+  return { stats = n, missing = missing }
 end
 
 -- trade category of what a slot holds: Path of Building's, with the item types it does not map (Trap) or maps wrong

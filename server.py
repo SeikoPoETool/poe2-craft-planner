@@ -352,6 +352,8 @@ def ensure_querymods(log=None):
         r = WORKER.call("genQueryMods")
         if not r.get("ok"):
             raise RuntimeError("PoB: " + str(r.get("error")))
+        if r["data"].get("missing") and log:
+            log("PoB без баз для: " + ", ".join(r["data"]["missing"]))
         json.dump({"pob": stamp, "t": time.time(), "stats": r["data"].get("stats")}, open(meta_p, "w"))
 
 
@@ -621,7 +623,10 @@ def _search_slot(p, slot, sw, log, n_top, n_cheap, required=True, refine=True, e
     use_heur = p.get("heur", True) is not False  # indirect mods PoB does not count (low confidence)
     jewel_base = p.get("jewelBase") or None
     is_jewel = slot.startswith("Jewel")
-    ensure_querymods(log)
+    try:
+        ensure_querymods(log)
+    except Exception as ex:  # the search still works on Path of Building's own (older) trade data
+        log(f"Данные трейда под патч не обновились ({ex}) — ищу по данным PoB")
     log("Считаю веса модов в PoB")
     wr = WORKER.call("weights", slot=slot, statWeights=sw, ignoreRes=ignore_res, base=jewel_base, extraStats=energy_stats(), heur=use_heur)
     if not wr.get("ok"):
