@@ -21,3 +21,4 @@ dist/
 engine/querymods.lua
 engine/querymods.json
 engine/trade_stats.json
+engine/solved/

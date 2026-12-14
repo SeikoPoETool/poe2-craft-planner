@@ -25,6 +25,57 @@ do
   local st = readJson(ENGINE .. "trade_stats.json")
   if st and st.result then package.loaded["Data.TradeSiteStats"] = st.result end
 end
+-- Solved Exile's item mods over Path of Building's (engine/solved/overlay.json, made by server.ensure_solved): where they
+-- differ, Solved Exile wins (its data is ahead: the league's Bloodforged mods, newer spawn weights). A mod Path of Building
+-- has in no table is added with the trade stat ids the server matched to its lines
+local function applySolved()
+  local ov = readJson(ENGINE .. "solved/overlay.json")
+  if not ov or type(ov.mods) ~= "table" then return { updated = 0, added = 0 } end
+  local items = data.itemMods.Item
+  local function known(id)
+    for _, t in pairs(data.itemMods) do if type(t) == "table" and t[id] then return true end end
+  end
+  local function hashes(m)
+    local th = {}
+    for h, ls in pairs(m.tradeHashes or {}) do th[tonumber(h)] = ls end
+    return th
+  end
+  local function same(a, b)
+    if #a ~= #b then return false end
+    for i = 1, #a do if a[i] ~= b[i] then return false end end
+    return true
+  end
+  local upd, add = 0, 0
+  for _, m in ipairs(ov.mods) do
+    local cur = items[m.id]
+    local typ = (m.type == "Prefix" or m.type == "Suffix") and m.type or nil
+    if cur then
+      local lines = {}
+      for i = 1, #cur do lines[i] = cur[i] end
+      local changed = cur.level ~= m.level or cur.group ~= m.group or not same(cur.weightKey or {}, m.weightKey) or
+        not same(cur.weightVal or {}, m.weightVal) or not same(lines, m.lines)
+      if changed then
+        if not same(lines, m.lines) then
+          for i = #cur, 1, -1 do cur[i] = nil end
+          for i, l in ipairs(m.lines) do cur[i] = l end
+          if next(m.tradeHashes or {}) then cur.tradeHashes = hashes(m) end
+        end
+        cur.level, cur.group, cur.weightKey, cur.weightVal = m.level, m.group, m.weightKey, m.weightVal
+        if #m.modTags > 0 then cur.modTags = m.modTags end
+        upd = upd + 1
+      end
+    elseif typ and not known(m.id) then
+      local n = { type = typ, affix = m.affix, statOrder = m.statOrder, level = m.level, group = m.group,
+        weightKey = m.weightKey, weightVal = m.weightVal, modTags = m.modTags, tradeHashes = hashes(m) }
+      for i, l in ipairs(m.lines) do n[i] = l end
+      items[m.id] = n
+      add = add + 1
+    end
+  end
+  return { updated = upd, added = add, source = ov.source }
+end
+pcall(applySolved)
+
 local function loadQueryMods()
   local f = io.open(ENGINE .. "querymods.lua", "r")
   if f then
@@ -1716,8 +1767,11 @@ local function craftData(p)
   local tags = {}
   for k in pairs(base.tags or {}) do tags[k] = true end
   local pool, mpool = {}, {}
+  local function bloodforged(m)
+    for _, t in ipairs(m.modTags or {}) do if t:match("^conquerors_.*_mod$") then return true end end
+  end
   for id, m in pairs(data.itemMods.Item) do
-    if (m.type == "Prefix" or m.type == "Suffix") and m.weightKey then
+    if (m.type == "Prefix" or m.type == "Suffix") and m.weightKey and not bloodforged(m) then
       local w, mk = 0, false
       for i, k in ipairs(m.weightKey) do
         if tags[k] or (k == "marksman" and cls == "Gloves") then w = m.weightVal[i] or 0; mk = k == "marksman"; break end
@@ -1864,7 +1918,13 @@ for line in io.lines() do
     if cmd.op == "load" then
       loadBuildFromXML(cmd.xml, "opt"); runCallback("OnFrame")
       pcall(pickWeaponSet); runCallback("OnFrame")
-      wrapPerform(); recalc(); configSnapshot()
+      wrapPerform(); recalc()
+      if not build.calcsTab.mainOutput then
+        -- Path of Building could not calculate the build at all (seen: a 1.0 build in a Path of Building for 0.5)
+        error("PoB не смог посчитать этот билд. Обычно это значит, что Path of Building в приложении старше версии " ..
+          "игры, из которой билд (например, билд 1.0 в версии приложения для 0.5): обновите приложение", 0)
+      end
+      configSnapshot()
       AUTO_ON, USER_SET = {}, {}; configAutoApply()
       reply({ ok = true, data = fullView() })
     elseif cmd.op == "setmain" then
@@ -1887,6 +1947,8 @@ for line in io.lines() do
       reply({ ok = true, data = craftValues(cmd) })
     elseif cmd.op == "craftData" then
       reply({ ok = true, data = craftData(cmd) })
+    elseif cmd.op == "applySolved" then
+      reply({ ok = true, data = applySolved() })
     elseif cmd.op == "genQueryMods" then
       reply({ ok = true, data = genQueryMods() })
     elseif cmd.op == "weights" then

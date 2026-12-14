@@ -236,6 +236,84 @@ def leagues():
 
 
 _QM_LOCK = threading.Lock()
+SOLVED = "https://app.solvedexile.com"  # Solved Exile (the owner allowed the app to build on its data)
+_SOLVED_LOCK, _solved_checked = threading.Lock(), [0.0]
+_NUM_RX = re.compile(r"[+-]?\(?-?\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?\)?")
+
+
+def _stat_key(text):
+    return re.sub(r"\s+", " ", _NUM_RX.sub("#", text.lower())).strip()
+
+
+def ensure_solved(log=None, force=False):
+    """item mods of Solved Exile, newer than Path of Building's (its data comes from its own Path of Building fork,
+    ahead of the public one: the league's Bloodforged mods, newer weights). Where the two differ, Solved Exile wins:
+    the worker lays engine/solved/overlay.json over Path of Building's mods (applySolved). Checked at most every 6 hours;
+    a new manifest hash downloads the catalog again (checked against its sha256). Offline: the last copy stays.
+    Bases are not taken: its catalog has no elemental weapon damage. Gems / skills: Path of Building's own"""
+    eng = os.path.join(HERE, "engine", "solved")
+    with _SOLVED_LOCK:
+        if not force and time.time() - _solved_checked[0] < 6 * 3600:
+            return False
+        _solved_checked[0] = time.time()
+        try:
+            man, _ = http_json(SOLVED + "/data/poe2/engine-manifest.json")
+            meta = json.load(open(os.path.join(eng, "meta.json"), encoding="utf-8"))
+        except FileNotFoundError:
+            meta = {}
+        except Exception:
+            return False
+        sp = os.path.join(HERE, "engine", "trade_stats.json")
+        stats_old = not os.path.exists(sp) or time.time() - os.path.getmtime(sp) >= 86400
+        if meta.get("hash") == man.get("hash") and os.path.exists(os.path.join(eng, "overlay.json")) and not \
+                (stats_old and meta.get("unmatched")):  # mods without a trade stat: a fresh stat list may have them
+            return False
+        if log:
+            log("Обновляю данные модов из Solved Exile")
+        prov, _ = http_json(SOLVED + "/poe2-data/client-data/provenance.json")
+        req = urllib.request.Request(SOLVED + "/poe2-data/client-data/mods-item.json", headers={"User-Agent": UA})
+        raw = urllib.request.urlopen(req, timeout=120).read()
+        want = ((prov.get("catalogs") or {}).get("mods-item.json") or {}).get("sha256")
+        if want and hashlib.sha256(raw).hexdigest() != want:
+            raise RuntimeError("Solved Exile: файл модов не совпал с манифестом (обновляется?) — попробую позже")
+        mods = json.loads(raw)
+        # trade stat ids for the mod lines (Path of Building has them in its export, Solved Exile's catalog does not)
+        if not stats_old:
+            st = json.load(open(sp, encoding="utf-8"))
+        else:  # a day old: the league's new stats come to the trade site after a patch
+            st, _ = http_json(TRADE + "/data/stats")
+            if st.get("result"):
+                json.dump(st, open(sp, "w", encoding="utf-8"), ensure_ascii=False)
+        idx = {}
+        for g in st.get("result") or []:
+            if g.get("id") != "explicit":
+                continue
+            for e in g["entries"]:
+                h = re.match(r"explicit\.stat_(\d+)$", e["id"])
+                if h:
+                    idx.setdefault(_stat_key(e["text"]), h.group(1))
+        out = []
+        for m in mods:
+            th = {}
+            for l in m.get("stat_lines") or []:
+                h = idx.get(_stat_key(l))
+                if h:
+                    th.setdefault(h, []).append(l)
+            out.append({"id": m["id"], "type": m.get("mod_type"), "affix": m.get("affix") or "", "lines": m.get("stat_lines") or [],
+                        "level": m.get("level") or 1, "group": m.get("group"), "weightKey": m.get("weight_key") or [],
+                        "weightVal": m.get("weight_val") or [], "modTags": m.get("mod_tags") or [],
+                        "statOrder": m.get("stat_order") or [], "tradeHashes": th})
+        os.makedirs(eng, exist_ok=True)
+        json.dump({"source": prov.get("source"), "mods": out}, open(os.path.join(eng, "overlay.json"), "w", encoding="utf-8"),
+                  ensure_ascii=False, separators=(",", ":"))
+        json.dump({"hash": man.get("hash"), "sourceCommit": man.get("sourceCommit"), "t": time.time(), "mods": len(out),
+                   "unmatched": sum(1 for x in out if x["lines"] and not x["tradeHashes"])},
+                  open(os.path.join(eng, "meta.json"), "w"))
+        r = WORKER.call("applySolved")
+        if log and r.get("ok"):
+            d = r["data"]
+            log(f"Solved Exile: модов обновлено {d.get('updated')}, добавлено {d.get('added')}")
+        return True
 
 
 def ensure_querymods(log=None):
@@ -243,9 +321,18 @@ def ensure_querymods(log=None):
     patch the game is on; Path of Building regenerates its copy by hand, days after a patch. The app makes its own
     (engine/querymods.lua) from the live stat list of the trade site and the loaded Path of Building's mods, once per
     Path of Building data version and at most weekly"""
+    try:
+        ensure_solved(log)
+    except Exception as ex:  # the app works on Path of Building's own data then
+        if log:
+            log(f"Solved Exile недоступен: {ex}")
     eng = os.path.join(HERE, "engine")
     mi = os.path.join(eng, "pob2", "src", "Data", "ModItem.lua")
     stamp = f"{os.path.getsize(mi)}:{int(os.path.getmtime(mi))}" if os.path.exists(mi) else "?"
+    try:
+        stamp += ":" + str(json.load(open(os.path.join(eng, "solved", "meta.json"))).get("t"))  # a new overlay: again
+    except Exception:
+        pass
     meta_p = os.path.join(eng, "querymods.json")
     with _QM_LOCK:
         try:
@@ -1902,6 +1989,12 @@ if __name__ == "__main__":
             raise SystemExit(0)
         raise
     print(f"PoE2 optimizer: {url}")
+    def _solved_bg():
+        try:
+            ensure_solved()
+        except Exception:
+            pass
+    threading.Thread(target=_solved_bg, daemon=True).start()
     if want_browser:
         import webbrowser
         threading.Timer(0.5, webbrowser.open, args=(url,)).start()
