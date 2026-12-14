@@ -504,6 +504,7 @@ th{color:var(--gold);font-family:Georgia,"Times New Roman",serif;letter-spacing:
               <a id="tradeAll" target="_blank" rel="noopener">Открыть весь поиск на трейде</a>
             </div>
             <div class="tablewrap"><table id="resTable"><thead></thead><tbody></tbody></table></div>
+            <details id="condBox" class="hidden"><summary>Моды с условиями</summary><div class="muted" style="margin:6px 0">PoB считает такой мод, только если условие выполняется. Отметьте, что верно для вашего билда, и запустите поиск ещё раз.</div><div id="condList"></div></details>
             <details><summary>Веса модов из PoB</summary><div class="tablewrap" style="margin-top:8px"><table id="wTable"><tbody></tbody></table></div></details>
           </div>
           </div>
@@ -1324,7 +1325,7 @@ function renderScan(running, total, cancelled){
   $('#scanBox').querySelectorAll('button[data-open]').forEach(b => b.onclick = () => {
     const e = SCAN.find(x => x.slot === b.dataset.open); if (!e || !e.search) return;
     SEARCH_SLOT = e.slot; $('#slot').value = e.slot;
-    renderResult({result: e.search.result, tradeUrl: e.search.tradeUrl, weights: e.search.weights});
+    renderResult({result: e.search.result, tradeUrl: e.search.tradeUrl, weights: e.search.weights, conds: e.search.conds});
     $('#result').scrollIntoView({behavior: 'smooth'});
   });
 }
@@ -1339,6 +1340,14 @@ function renderResult(j){
     j.result.metrics !== j.result.searchMetrics ? `<span class="chip">Пересчитано без нового поиска, искали под ${esc(j.result.searchMetrics.map(m => `${m.stat === 'FullDPS' ? 'DPS' : m.stat === 'TotalEHP' ? 'EHP' : m.stat}×${m.weightMult}`).join(' + '))}</span>` : '',
     better.length ? '' : '<span class="chip">Улучшений не найдено</span>'].join('');
   $('#tradeAll').href = j.tradeUrl || '#';
+  const conds = j.conds || [];
+  $('#condBox').classList.toggle('hidden', !conds.length);
+  $('#condList').innerHTML = conds.map(c => `<label class="tgl" style="display:flex;margin:4px 0" title="${esc(c.mods.join('\n'))}"><input type="checkbox" data-cvar="${esc(c.var)}" ${c.on ? 'checked' : ''}> ${esc(c.label)} <span class="muted" style="margin-left:6px">${esc(c.mods[0] || '')}</span></label>`).join('');
+  $('#condList').querySelectorAll('input[data-cvar]').forEach(inp => inp.onchange = async () => {
+    const body = {vars: {[inp.dataset.cvar]: inp.checked ? true : null}};
+    try { const r = await api('/api/config', body); rememberCfg(body); if (r && r.data) afterConfig(r.data); toast('Учтено. Запустите поиск ещё раз, чтобы пересчитать'); }
+    catch(e){ inp.checked = !inp.checked; toast('Не получилось: ' + e.message); }
+  });
   $('#wTable tbody').innerHTML = '<tr><th>Мод</th><th>Вес PoB</th><th>Ценность ролла</th><th></th></tr>' + (j.weights||[]).map(w => `<tr><td>${esc(w.text)}</td><td class="num">${w.weight.toFixed(3)} / ед.</td><td class="num">${w.meanStatDiff.toFixed(1)}</td><td class="muted">${w.heur ? `<span class="lc" title="${esc((w.conf === 'mid' ? 'Средняя уверенность' : 'Низкая уверенность') + ': ≈' + pct(w.heurPct) + ' DPS за типичный ролл. ' + (w.why || ''))}">≈ ${w.conf === 'mid' ? 'средн.' : 'низк.'} увер.</span>` : w.group}</td></tr>`).join('');
   drawTable();
 }

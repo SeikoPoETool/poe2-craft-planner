@@ -899,7 +899,7 @@ def _search_slot(p, slot, sw, log, n_top, n_cheap, required=True, refine=True, e
     log(f"Готово: {sum(1 for r in rows if r['gain'] > 0)} улучшений из {len(rows)}")
     return {"result": {"base": state["base"], "baseScore": state["baseScore"], "rows": rows, "metrics": sw,
                        "ignoreRes": ignore_res, "heur": use_heur, "slot": slot, "jewelBase": jewel_base},
-            "tradeUrl": trade_url, "weights": out_weights}
+            "tradeUrl": trade_url, "weights": out_weights, "conds": W.get("conds") or []}
 
 
 def _search_prelude(p):
@@ -1866,7 +1866,7 @@ class H(BaseHTTPRequestHandler):
             m = re.match(r"^/api/job/([a-f0-9-]+)$", self.path)
             if m and m.group(1) in JOBS:
                 j = JOBS[m.group(1)]
-                out = {k: j.get(k) for k in ("status", "log", "error", "result", "weights", "tradeUrl")}
+                out = {k: j.get(k) for k in ("status", "log", "error", "result", "weights", "tradeUrl", "conds")}
                 if "scan" in j:  # full per-slot results only once the scan is finished (keeps polling light)
                     out["scan"] = [e if j["status"] != "running" else {k: v for k, v in e.items() if k != "search"} for e in j["scan"]]
                 return self._send(200, out)

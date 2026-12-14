@@ -971,6 +971,37 @@ local function dpsWeight(sw)
   return w
 end
 
+-- mods of a slot that work only under a condition ("while Readied", "if you've Blocked Recently"): PoB counts them only
+-- when that condition is switched on in the config. The search lists them with the config option, so the player decides
+-- what holds for the build. {var -> {var, label, on, mods = {lines}}}
+local CONDS_OPT
+local function condOption(var)
+  if not CONDS_OPT then
+    CONDS_OPT = {}
+    for _, v in ipairs(require("Modules.ConfigOptions")) do
+      if v.var and v.type == "check" then
+        local c = v.ifCond or (v.var:match("^condition(.+)$"))
+        if c and not CONDS_OPT[c] then CONDS_OPT[c] = v end
+      end
+    end
+  end
+  return CONDS_OPT[var]
+end
+local function lineConds(line)
+  local out = {}
+  local ok, list = pcall(modLib.parseMod, line)
+  for _, m in ipairs(ok and list or {}) do
+    for _, tag in ipairs(m) do
+      if type(tag) == "table" and tag.type == "Condition" then
+        for _, var in ipairs(tag.varList or { tag.var }) do
+          if var and var ~= "Combat" and condOption(var) then out[var] = true end
+        end
+      end
+    end
+  end
+  return out
+end
+
 local function modWeights(params)
   QueryMods = QueryMods or loadQueryMods()
   local slot = assert(findSlot(params.slot), "unknown slot " .. tostring(params.slot))
@@ -1024,6 +1055,9 @@ local function modWeights(params)
     return probeCache[l]
   end
   local weights, seen, resRoll = {}, {}, {}
+  local conds = {}
+  local input = build.configTab.configSets and build.configTab.configSets[build.configTab.activeConfigSetId] and
+    build.configTab.configSets[build.configTab.activeConfigSetId].input or build.configTab.input or {}
   local ceiling, ceilingUnits
   local groups = { "Explicit", "Implicit" }
   if params.includeCorrupted then groups[#groups + 1] = "Corrupted" end
@@ -1048,6 +1082,16 @@ local function modWeights(params)
         elseif entry.usePositiveSign and mv >= 0 then line = line:gsub("#", "+" .. tostring(mv))
         else line = line:gsub("+?#", mv) end
         line = line:gsub("%(Local%)", "")
+        for var in pairs(lineConds(line)) do
+          local opt = condOption(var)
+          local c = conds[opt.var]
+          if not c then
+            c = { var = opt.var, label = (tostring(opt.label or opt.var):gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", "")),
+              on = input[opt.var] and true or false, mods = {} }
+            conds[opt.var] = c
+          end
+          if #c.mods < 3 then c.mods[#c.mods + 1] = entry.tradeMod.text end
+        end
         if isResLine(line) then
           -- resistances are weighted below through the trade's pseudo totals (one per element, valued up to the cap)
           local el = line:match("^%+?[%d%.]+%% to (%a+) Resistance$")
@@ -1151,7 +1195,10 @@ local function modWeights(params)
       end
     end
   end
-  return { category = catStr, queryCategory = cat, weights = weights, currentDiff = currentDiff, currentItem = existing and existing.name or nil, currentLines = lines, currentPseudo = pseudo, blankStat = blankStat, ceiling = ceiling, ceilingUnits = ceilingUnits, currentRaw = existing and existing.raw or nil,
+  local condList = {}
+  for _, c in pairs(conds) do condList[#condList + 1] = c end
+  table.sort(condList, function(a, b) return a.label < b.label end)
+  return { conds = condList, category = catStr, queryCategory = cat, weights = weights, currentDiff = currentDiff, currentItem = existing and existing.name or nil, currentLines = lines, currentPseudo = pseudo, blankStat = blankStat, ceiling = ceiling, ceilingUnits = ceilingUnits, currentRaw = existing and existing.raw or nil,
     currentRarity = existing and existing.rarity or nil, currentTitle = existing and existing.title or nil, currentBase = existing and existing.baseName or nil }
 end
 
@@ -1584,7 +1631,7 @@ function clearInvalid()
   for _, v in ipairs(CFG_OPTS) do
     if v.var and v.type then
       local cur = input[v.var]
-      if cur ~= nil and cur ~= ct:GetDefaultState(v.var, type(cur)) and not applicable(v) then
+      if cur ~= nil and cur ~= ct:GetDefaultState(v.var, type(cur)) and not applicable(v) and not USER_SET[v.var] then
         input[v.var] = nil
         cleared[#cleared + 1] = strip(v.label)
       end
